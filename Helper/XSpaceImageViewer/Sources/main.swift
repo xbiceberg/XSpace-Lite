@@ -531,6 +531,9 @@ final class ViewerWindow: NSWindow {
 final class ViewerTitleBar: NSView {
     static let height: CGFloat = 34
 
+    /// 红点点击：交给控制器走完整退出流程（注销 PID 登记 + 结束进程）
+    var onClose: (() -> Void)?
+
     private var closeButton: NSButton!
     private var minimizeButton: NSButton!
     private var zoomButton: NSButton!
@@ -570,7 +573,13 @@ final class ViewerTitleBar: NSView {
         zoomButton.frame = NSRect(x: 56, y: y, width: 12, height: 12)
     }
 
-    @objc private func closeTapped() { window?.performClose(nil) }
+    @objc private func closeTapped() {
+        if let onClose {
+            onClose()
+        } else {
+            window?.close()
+        }
+    }
     @objc private func minimizeTapped() { window?.miniaturize(nil) }
     @objc private func zoomTapped() { window?.zoom(nil) }
 
@@ -950,6 +959,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastFittedURL: URL?
     /// 阻止 App Nap：后台的看图窗口被降频后，双击打开的新图要等用户点击才刷新。
     private var activityToken: NSObjectProtocol?
+    /// 正在走关闭流程（避免 windowWillClose 与 closeViewer 互相重入）。
+    private var isClosing = false
 
     /// 滚轮翻页节流：90% 固定为 0.2 秒，避免一次连续滚动翻太快。
     /// 0% = 0.80s，90% = 0.20s，100% = 0.12s。
@@ -1022,13 +1033,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         titleBar = ViewerTitleBar()
         titleBar.frame = NSRect(x: 0, y: 680 - ViewerTitleBar.height, width: 960, height: ViewerTitleBar.height)
         titleBar.autoresizingMask = [.width, .minYMargin]
+        titleBar.onClose = { [weak self] in self?.closeViewer() }
         container.addSubview(titleBar)
         // 角手柄最后加入，盖在标题条之上：斜角拖拽优先于「拖动窗口」。
         installResizeHandles(in: container)
 
         window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
-                              styleMask: [.borderless, .resizable],
+                              // .closable/.miniaturizable 必须有：performClose(_:) 与 miniaturize(_:)
+                              // 对没有对应 styleMask 的窗口是空操作（自绘红黄绿点点了没反应就是这个原因）。
+                              styleMask: [.borderless, .resizable, .closable, .miniaturizable],
                               backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         window.title = "XSpace 看图"
         // 看图窗口默认浮在其它软件窗口之上，可在设置中关闭
         window.level = settings.windowFloating ? .floating : .normal
@@ -1129,10 +1144,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         })
     }
 
-    /// Esc 关闭看图窗口；同时退出进程，避免留下无窗口的 Dock 图标。
+    /// Esc / 红点关闭看图窗口；同时退出进程，避免留下无窗口的 Dock 图标。
     private func closeViewer() {
+        guard !isClosing else { return }
+        isClosing = true
         ViewerInstanceRegistry.unregister(Int(ProcessInfo.processInfo.processIdentifier))
         window.close()
+        NSApp.terminate(nil)
+    }
+
+    /// 走了别的关闭路径（Cmd+W 等）时也要注销登记并退出，别留下无窗口进程。
+    func windowWillClose(_ notification: Notification) {
+        guard !isClosing else { return }
+        isClosing = true
+        ViewerInstanceRegistry.unregister(Int(ProcessInfo.processInfo.processIdentifier))
         NSApp.terminate(nil)
     }
 
