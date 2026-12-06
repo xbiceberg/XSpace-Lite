@@ -268,6 +268,9 @@ enum AppSettings {
     private static let customIconExtensionsKey = "qspacelite.customIconExtensions"
     private static let nasMountsKey = "qspacelite.nasMounts"
     private static let multiWindowKey = "qspacelite.multiWindow"
+    private static let multiWindowViewerKey = "qspacelite.multiWindowViewer"
+    private static let multiWindowArchiveKey = "qspacelite.multiWindowArchive"
+    private static let multiWindowMigratedKey = "qspacelite.multiWindowMigrated"
 
     static var defaultPaneURLs: [URL] {
         let fm = FileManager.default
@@ -386,10 +389,30 @@ enum AppSettings {
         quickAccessItems = items
     }
 
-    /// 看图 / 7-Zip 窗口是否允许多个并存。默认单窗口：新文件在原有窗口加载。
-    static var multiWindow: Bool {
-        get { defaults.bool(forKey: multiWindowKey) }
-        set { defaults.set(newValue, forKey: multiWindowKey) }
+    /// 旧版统一开关，仅用于首次迁移；新版本拆成看图与 7-Zip 两个独立开关。
+    private static func migrateMultiWindowIfNeeded() {
+        guard defaults.object(forKey: multiWindowMigratedKey) == nil else { return }
+        if let legacy = defaults.object(forKey: multiWindowKey) as? Bool {
+            if defaults.object(forKey: multiWindowViewerKey) == nil {
+                defaults.set(legacy, forKey: multiWindowViewerKey)
+            }
+            if defaults.object(forKey: multiWindowArchiveKey) == nil {
+                defaults.set(legacy, forKey: multiWindowArchiveKey)
+            }
+        }
+        defaults.set(true, forKey: multiWindowMigratedKey)
+    }
+
+    /// 看图窗口是否允许多个并存。默认单窗口：新图片在原有窗口加载。
+    static var multiWindowViewer: Bool {
+        get { migrateMultiWindowIfNeeded(); return defaults.bool(forKey: multiWindowViewerKey) }
+        set { migrateMultiWindowIfNeeded(); defaults.set(newValue, forKey: multiWindowViewerKey) }
+    }
+
+    /// 7-Zip 窗口是否允许多个并存。默认单窗口：新压缩包在原有窗口加载。
+    static var multiWindowArchive: Bool {
+        get { migrateMultiWindowIfNeeded(); return defaults.bool(forKey: multiWindowArchiveKey) }
+        set { migrateMultiWindowIfNeeded(); defaults.set(newValue, forKey: multiWindowArchiveKey) }
     }
 
     /// 已配置的 NAS 挂载点（不含密码，密码在 Keychain）

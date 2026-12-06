@@ -704,6 +704,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullScreen],
                           backing: .buffered, defer: false)
         window.title = "XSpace 看图"
+        // 看图窗口浮在其它软件窗口之上，方便对照主程序操作
+        window.level = .floating
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .darkAqua)

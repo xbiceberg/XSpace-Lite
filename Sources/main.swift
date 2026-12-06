@@ -1775,6 +1775,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         setDefault.bezelStyle = .rounded
         view.addSubview(setDefault)
 
+        // 窗口行为卡片：7-Zip 窗口独立的多窗口开关
+        view.addSubview(SettingCardView(frame: NSRect(x: 8, y: 20, width: 528, height: 106)))
+        let windowTitle = makeLabel(L("窗口"), frame: NSRect(x: 34, y: 96, width: 76, height: 20), alignment: .right)
+        windowTitle.font = titleFont
+        view.addSubview(windowTitle)
+        let archiveMultiWindow = NSButton(checkboxWithTitle: L("多窗口"), target: self, action: #selector(toggleArchiveMultiWindowCheckbox(_:)))
+        archiveMultiWindow.frame = NSRect(x: 118, y: 93, width: 220, height: 22)
+        archiveMultiWindow.state = AppSettings.multiWindowArchive ? .on : .off
+        view.addSubview(archiveMultiWindow)
+        let archiveWindowHint = makeLabel(L("默认单窗口：新压缩包在原有窗口加载；勾选后可同时打开最多 5 个窗口。"),
+                                          frame: NSRect(x: 118, y: 64, width: 400, height: 20))
+        archiveWindowHint.font = NSFont.systemFont(ofSize: 10)
+        archiveWindowHint.textColor = .tertiaryLabelColor
+        view.addSubview(archiveWindowHint)
+
         let item = NSTabViewItem(identifier: "sevenZip")
         item.label = "7-ZIP"
         item.view = view
@@ -1789,6 +1804,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc private func changeSevenZipLevel(_ sender: NSPopUpButton) {
         let levels = [0, 1, 3, 5, 7, 9]
         AppSettings.sevenZipLevel = levels[min(max(sender.indexOfSelectedItem, 0), levels.count - 1)]
+    }
+
+    @objc private func toggleArchiveMultiWindowCheckbox(_ sender: NSButton) {
+        AppSettings.multiWindowArchive = sender.state == .on
     }
 
     @objc private func setAsDefaultArchiveApp() {
@@ -2131,12 +2150,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let fileTitle = makeLabel(L("文件操作"), frame: NSRect(x: labelX, y: 356, width: labelW, height: 20), alignment: .right)
         fileTitle.font = rowFont
         view.addSubview(fileTitle)
-        // 同一个开关同时控制看图与 7-Zip 浏览窗口：默认单窗口，勾选后最多 5 个并存
-        let multiWindow = NSButton(checkboxWithTitle: L("多窗口"), target: self, action: #selector(toggleMultiWindowCheckbox(_:)))
-        multiWindow.frame = NSRect(x: labelX, y: 326, width: labelW, height: 22)
-        multiWindow.state = AppSettings.multiWindow ? .on : .off
-        multiWindow.toolTip = L("勾选后看图与 7-Zip 窗口可同时打开多个，最多 5 个")
-        view.addSubview(multiWindow)
         let colGap: CGFloat = 8
         let checkW = (rightEdge - controlX - colGap) / 2
         let hidden = NSButton(checkboxWithTitle: L("显示隐藏文件"), target: self, action: #selector(toggleHiddenCheckbox(_:)))
@@ -2606,10 +2619,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func toggleSidebarCheckbox(_ sender: NSButton) {
         AppSettings.sidebarVisible = sender.state == .on
-    }
-
-    @objc private func toggleMultiWindowCheckbox(_ sender: NSButton) {
-        AppSettings.multiWindow = sender.state == .on
     }
 
     @objc private func changeSidebarCapacityMode(_ sender: NSPopUpButton) {

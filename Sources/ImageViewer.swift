@@ -162,12 +162,12 @@ enum ImageViewer {
         guard FileManager.default.fileExists(atPath: executable.path) else { return false }
 
         let live = ViewerInstanceRegistry.livePIDs()
-        let reuse = !AppSettings.multiWindow || live.count >= ViewerInstanceRegistry.maxInstances
+        let reuse = !AppSettings.multiWindowViewer || live.count >= ViewerInstanceRegistry.maxInstances
         if reuse, let target = live.last {
             // 单窗口：让最后一个实例加载新图片，并收起之前遗留的多余实例。
             // 多窗口达上限：同样复用最后一个实例，避免超过 5 个窗口。
             post(urls, to: target, notification: ViewerInstanceRegistry.openNotification)
-            if !AppSettings.multiWindow {
+            if !AppSettings.multiWindowViewer {
                 for pid in live.dropLast() {
                     post([], to: pid, notification: ViewerInstanceRegistry.closeNotification)
                 }
@@ -513,6 +513,12 @@ extension AppDelegate {
         cacheStats.tag = 903
         view.addSubview(cacheStats)
 
+        let multiWindow = NSButton(checkboxWithTitle: L("多窗口"), target: self, action: #selector(toggleViewerMultiWindowCheckbox(_:)))
+        multiWindow.frame = NSRect(x: 390, y: 156, width: 130, height: 22)
+        multiWindow.state = AppSettings.multiWindowViewer ? .on : .off
+        multiWindow.toolTip = L("勾选后可同时打开最多 5 个看图窗口")
+        view.addSubview(multiWindow)
+
         let clearButton = NSButton(title: L("清除"), target: self, action: #selector(clearViewerCache(_:)))
         clearButton.frame = NSRect(x: controlX, y: 124, width: 78, height: 26)
         clearButton.bezelStyle = .rounded
@@ -595,6 +601,10 @@ extension AppDelegate {
             recorder.getModifier = { defaultValue }
             recorder.refresh()
         }
+    }
+
+    @objc private func toggleViewerMultiWindowCheckbox(_ sender: NSButton) {
+        AppSettings.multiWindowViewer = sender.state == .on
     }
 
     @objc private func toggleViewerThumbnailCache(_ sender: NSButton) {
