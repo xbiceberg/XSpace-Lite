@@ -223,6 +223,8 @@ enum Localization {
         "复制路径": "copy path",
         "外观": "Appearance",
         "多个片段用逗号分隔，例如 CD、DVD、DJ，命中的片段会整体大写": "Multiple clips are separated by commas, such as CD, DVD, DJ, and hit clips will be capitalized.",
+        "多窗口": "Multiple windows",
+        "勾选后看图与 7-Zip 窗口可同时打开多个，最多 5 个": "When enabled, image and 7-Zip windows can be opened side by side, up to 5",
         "大写字母 (A..Z)": "Capital letters (A..Z)",
         "大小": "size",
         "大小写": "Case",

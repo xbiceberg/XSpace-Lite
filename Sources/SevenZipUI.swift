@@ -153,6 +153,8 @@ final class SevenZipCompressPanel: NSObject {
 
         let cancel = PanelUI.button(L("取消"), frame: NSRect(x: 300, y: 36, width: 90, height: 30),
                                     target: self, action: #selector(cancel(_:)))
+        cancel.keyEquivalent = "\u{1B}"
+        cancel.keyEquivalentModifierMask = []
         let ok = PanelUI.button(L("确定"), frame: NSRect(x: 400, y: 36, width: 90, height: 30),
                                 target: self, action: #selector(confirm(_:)))
         ok.keyEquivalent = "\r"
@@ -256,6 +258,8 @@ final class SevenZipExtractPanel: NSObject {
 
         let cancel = PanelUI.button(L("取消"), frame: NSRect(x: 300, y: 20, width: 90, height: 30),
                                     target: self, action: #selector(cancel(_:)))
+        cancel.keyEquivalent = "\u{1B}"
+        cancel.keyEquivalentModifierMask = []
         let ok = PanelUI.button(L("确定"), frame: NSRect(x: 400, y: 20, width: 90, height: 30),
                                 target: self, action: #selector(confirm(_:)))
         ok.keyEquivalent = "\r"
@@ -300,13 +304,14 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
     /// 强引用持有所有打开的浏览窗口，避免控制器被释放导致表格代理失效
     private static var openBrowsers: [ArchiveBrowserController] = []
 
-    private let archive: URL
+    private var archive: URL
     private let tempRoot: URL
     private var rootURL: URL
     private var currentURL: URL
     private var items: [ArchiveEntryItem] = []
     private var tableView: NSTableView!
     private var pathLabel: NSTextField!
+    private var escapeMonitor: Any?
 
     init(archive: URL) {
         self.archive = archive
@@ -324,9 +329,48 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
         centerOnScreen()
         buildUI()
         Self.openBrowsers.append(self)
+        installEscapeMonitor()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 单窗口模式复用已有浏览窗口；多窗口模式最多保留 5 个。
+    @discardableResult
+    static func present(_ archive: URL, completion: ((Bool, String) -> Void)? = nil) -> ArchiveBrowserController {
+        let reusable: ArchiveBrowserController?
+        if !AppSettings.multiWindow {
+            reusable = openBrowsers.first
+        } else {
+            reusable = openBrowsers.count >= 5 ? openBrowsers.last : nil
+        }
+        guard let reusable else {
+            let browser = ArchiveBrowserController(archive: archive)
+            browser.open(completion: completion)
+            return browser
+        }
+        reusable.load(archive: archive, completion: completion)
+        return reusable
+    }
+
+    /// 在同一个窗口里换一个压缩包：清掉旧解压目录，重新解压并刷新标题/列表。
+    private func load(archive: URL, completion: ((Bool, String) -> Void)? = nil) {
+        self.archive = archive
+        window?.title = "7-Zip — \(archive.lastPathComponent)"
+        try? FileManager.default.removeItem(at: tempRoot)
+        try? FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        currentURL = tempRoot
+        items.removeAll()
+        tableView?.reloadData()
+        open(completion: completion)
+    }
+
+    private func installEscapeMonitor() {
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self, event.keyCode == 53, event.window === self.window else { return event }
+            self.window?.close()
+            return nil
+        }
+    }
 
     /// 将窗口精确放到屏幕几何中心（Apple 的 center() 会避开菜单栏/Dock，视觉上偏上）。
     private func centerOnScreen() {
@@ -553,6 +597,8 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        escapeMonitor = nil
         if let window { SevenZipDockIcon.hide(for: window) }
         Self.openBrowsers.removeAll { $0 === self }
     }

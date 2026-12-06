@@ -638,6 +638,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var settings = ViewerSettings.load()
     private var cancellables = Set<AnyCancellable>()
     private var eventMonitor: Any?
+    private var notificationObservers: [NSObjectProtocol] = []
     private var settingsTimer: Timer?
     private var cropOverlay: CropOverlay?
     private var lastWheelPage = Date.distantPast
@@ -665,6 +666,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
         // 看图助手在 Dock 中显示 LumaView 原生图标
         NSApp.applicationIconImage = NSImage(named: "LumaView")
+        ViewerInstanceRegistry.register(Int(ProcessInfo.processInfo.processIdentifier))
+        installOpenRequestObservers()
         buildMenu()
 
         canvas = ImageCanvas()
@@ -747,6 +750,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         syncUI()
     }
 
+    /// 主程序在单窗口模式（或多窗口达到 5 个上限）时，通过分布式通知
+    /// 让指定实例直接加载新图片，而不是再启动一个进程。
+    private func installOpenRequestObservers() {
+        let center = DistributedNotificationCenter.default()
+        let pid = Int(ProcessInfo.processInfo.processIdentifier)
+        notificationObservers.append(center.addObserver(
+            forName: ViewerInstanceRegistry.openNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self,
+                  let info = note.userInfo as? [String: Any],
+                  info["targetPID"] as? Int == pid,
+                  let strings = info["urls"] as? [String] else { return }
+            let urls = strings.compactMap { URL(string: $0) }
+                .filter { $0.isFileURL && ImageFile.canOpen($0) }
+            guard let first = urls.first else { return }
+            Task { @MainActor in
+                self.browser.open(file: first)
+                self.window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        })
+        notificationObservers.append(center.addObserver(
+            forName: ViewerInstanceRegistry.closeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self,
+                  let info = note.userInfo as? [String: Any],
+                  info["targetPID"] as? Int == pid else { return }
+            Task { @MainActor in self.closeViewer() }
+        })
+    }
+
+    /// Esc 关闭看图窗口；同时退出进程，避免留下无窗口的 Dock 图标。
+    private func closeViewer() {
+        ViewerInstanceRegistry.unregister(Int(ProcessInfo.processInfo.processIdentifier))
+        window.close()
+        NSApp.terminate(nil)
+    }
+
     /// 把高级设置同步到渲染管线。
     private func applyAdvancedSettings() {
         ImageMemoryCache.shared.thumbnailCacheEnabled = settings.thumbnailCacheEnabled
@@ -767,6 +808,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        ViewerInstanceRegistry.unregister(Int(ProcessInfo.processInfo.processIdentifier))
+        notificationObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        notificationObservers.removeAll()
         if settings.clearCacheOnQuit { ImageMemoryCache.shared.clearAll() }
     }
 
@@ -806,7 +850,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if event.keyCode == 126 { browser.previous(); return nil }
                 if event.keyCode == 125 { browser.next(); return nil }
             }
-            if event.keyCode == 53, window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil); return nil }
+            if event.keyCode == 53 { closeViewer(); return nil }
         case .scrollWheel:
             let delta = event.deltaY
             guard delta != 0 else { return event }
@@ -960,6 +1004,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     private func openSeparateWindow(for url: URL) {
+        guard ViewerInstanceRegistry.livePIDs().count < ViewerInstanceRegistry.maxInstances else { return }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         NSWorkspace.shared.open([url], withApplicationAt: Bundle.main.bundleURL,

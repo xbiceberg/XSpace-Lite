@@ -764,8 +764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
            now.timeIntervalSince(last.at) < 3 { return }
         lastOpenedArchive = (url.path, now)
 
-        let browser = ArchiveBrowserController(archive: url)
-        browser.open { ok, message in
+        ArchiveBrowserController.present(url) { ok, message in
             guard !ok else { return }
             let alert = NSAlert()
             alert.messageText = L("无法打开压缩包")
@@ -819,6 +818,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // 自动化/排查用：XSPACE_OPEN_BULK_RENAME=1 启动即打开批量重命名窗口
         if ProcessInfo.processInfo.environment["XSPACE_OPEN_BULK_RENAME"] != nil {
             currentController().openBulkRename()
+        }
+        // 自动化/排查用：XSPACE_OPEN_IMAGES=路径1,路径2 启动即用看图助手打开
+        if let images = ProcessInfo.processInfo.environment["XSPACE_OPEN_IMAGES"] {
+            let urls = images.split(separator: ",").map {
+                URL(fileURLWithPath: String($0).trimmingCharacters(in: .whitespaces))
+            }
+            _ = ImageViewer.open(urls)
+        }
+        // 自动化/排查用：XSPACE_OPEN_ARCHIVE=路径1,路径2 启动即打开压缩包浏览窗口
+        if let archives = ProcessInfo.processInfo.environment["XSPACE_OPEN_ARCHIVE"] {
+            for archive in archives.split(separator: ",") {
+                openArchiveFromFinder(URL(fileURLWithPath: String(archive).trimmingCharacters(in: .whitespaces)))
+            }
         }
         // 自动化/排查用：XSPACE_OPEN_ABOUT=1 启动即打开「关于」窗口
         if ProcessInfo.processInfo.environment["XSPACE_OPEN_ABOUT"] != nil {
@@ -2119,6 +2131,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let fileTitle = makeLabel(L("文件操作"), frame: NSRect(x: labelX, y: 356, width: labelW, height: 20), alignment: .right)
         fileTitle.font = rowFont
         view.addSubview(fileTitle)
+        // 同一个开关同时控制看图与 7-Zip 浏览窗口：默认单窗口，勾选后最多 5 个并存
+        let multiWindow = NSButton(checkboxWithTitle: L("多窗口"), target: self, action: #selector(toggleMultiWindowCheckbox(_:)))
+        multiWindow.frame = NSRect(x: labelX, y: 326, width: labelW, height: 22)
+        multiWindow.state = AppSettings.multiWindow ? .on : .off
+        multiWindow.toolTip = L("勾选后看图与 7-Zip 窗口可同时打开多个，最多 5 个")
+        view.addSubview(multiWindow)
         let colGap: CGFloat = 8
         let checkW = (rightEdge - controlX - colGap) / 2
         let hidden = NSButton(checkboxWithTitle: L("显示隐藏文件"), target: self, action: #selector(toggleHiddenCheckbox(_:)))
@@ -2588,6 +2606,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func toggleSidebarCheckbox(_ sender: NSButton) {
         AppSettings.sidebarVisible = sender.state == .on
+    }
+
+    @objc private func toggleMultiWindowCheckbox(_ sender: NSButton) {
+        AppSettings.multiWindow = sender.state == .on
     }
 
     @objc private func changeSidebarCapacityMode(_ sender: NSPopUpButton) {

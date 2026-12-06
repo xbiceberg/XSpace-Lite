@@ -2730,9 +2730,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
 
     @objc private func zipOpenArchive(_ sender: NSMenuItem) {
         guard let archive = zipURLs(from: sender).first else { return }
-        let browser = ArchiveBrowserController(archive: archive)
-        browser.showWindow(nil)
-        browser.open { ok, message in
+        ArchiveBrowserController.present(archive) { ok, message in
             if !ok {
                 Dialog.alert(title: L("打开压缩包失败"), message: message)
             }

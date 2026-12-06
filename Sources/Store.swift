@@ -267,6 +267,7 @@ enum AppSettings {
     private static let fileIconOverridesKey = "qspacelite.fileIconOverrides"
     private static let customIconExtensionsKey = "qspacelite.customIconExtensions"
     private static let nasMountsKey = "qspacelite.nasMounts"
+    private static let multiWindowKey = "qspacelite.multiWindow"
 
     static var defaultPaneURLs: [URL] {
         let fm = FileManager.default
@@ -383,6 +384,12 @@ enum AppSettings {
         var items = quickAccessItems
         items.removeAll { $0.path == path }
         quickAccessItems = items
+    }
+
+    /// 看图 / 7-Zip 窗口是否允许多个并存。默认单窗口：新文件在原有窗口加载。
+    static var multiWindow: Bool {
+        get { defaults.bool(forKey: multiWindowKey) }
+        set { defaults.set(newValue, forKey: multiWindowKey) }
     }
 
     /// 已配置的 NAS 挂载点（不含密码，密码在 Keychain）

@@ -160,6 +160,24 @@ enum ImageViewer {
               let helper = Bundle.main.url(forResource: "XSpaceImageViewer", withExtension: "app") else { return false }
         let executable = helper.appendingPathComponent("Contents/MacOS/XSpaceImageViewer")
         guard FileManager.default.fileExists(atPath: executable.path) else { return false }
+
+        let live = ViewerInstanceRegistry.livePIDs()
+        let reuse = !AppSettings.multiWindow || live.count >= ViewerInstanceRegistry.maxInstances
+        if reuse, let target = live.last {
+            // 单窗口：让最后一个实例加载新图片，并收起之前遗留的多余实例。
+            // 多窗口达上限：同样复用最后一个实例，避免超过 5 个窗口。
+            post(urls, to: target, notification: ViewerInstanceRegistry.openNotification)
+            if !AppSettings.multiWindow {
+                for pid in live.dropLast() {
+                    post([], to: pid, notification: ViewerInstanceRegistry.closeNotification)
+                }
+            }
+            return true
+        }
+        return launch(urls, executable: executable)
+    }
+
+    private static func launch(_ urls: [URL], executable: URL) -> Bool {
         let process = Process()
         process.executableURL = executable
         process.arguments = urls.map(\.absoluteString)
@@ -169,6 +187,14 @@ enum ImageViewer {
         } catch {
             return false
         }
+    }
+
+    private static func post(_ urls: [URL], to pid: Int, notification: Notification.Name) {
+        DistributedNotificationCenter.default().post(
+            name: notification,
+            object: nil,
+            userInfo: ["targetPID": pid, "urls": urls.map(\.absoluteString)]
+        )
     }
 }
 
