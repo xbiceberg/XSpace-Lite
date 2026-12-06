@@ -534,9 +534,19 @@ final class ViewerTitleBar: NSView {
     /// 红点点击：交给控制器走完整退出流程（注销 PID 登记 + 结束进程）
     var onClose: (() -> Void)?
 
+    /// 标题条中间显示当前文件名（红框区域）。
+    var fileName: String = "" {
+        didSet {
+            guard fileName != oldValue else { return }
+            nameLabel.stringValue = fileName
+            nameLabel.toolTip = fileName.isEmpty ? nil : fileName
+        }
+    }
+
     private var closeButton: NSButton!
     private var minimizeButton: NSButton!
     private var zoomButton: NSButton!
+    private let nameLabel = NSTextField(labelWithString: "")
 
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -549,6 +559,19 @@ final class ViewerTitleBar: NSView {
         addSubview(closeButton)
         addSubview(minimizeButton)
         addSubview(zoomButton)
+        nameLabel.font = .systemFont(ofSize: 12)
+        nameLabel.textColor = .secondaryLabelColor
+        nameLabel.alignment = .center
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        nameLabel.isSelectable = false
+        addSubview(nameLabel)
+    }
+
+    /// 圆点和文件名之外都交给标题条自己，这样在文件名上按住也能拖动窗口。
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if hit === closeButton || hit === minimizeButton || hit === zoomButton { return hit }
+        return self
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -571,6 +594,9 @@ final class ViewerTitleBar: NSView {
         closeButton.frame = NSRect(x: 16, y: y, width: 12, height: 12)
         minimizeButton.frame = NSRect(x: 36, y: y, width: 12, height: 12)
         zoomButton.frame = NSRect(x: 56, y: y, width: 12, height: 12)
+        // 左右各让 76pt / 16pt，文件名居中且不会压到三个圆点。
+        nameLabel.frame = NSRect(x: 76, y: (bounds.height - 16) / 2,
+                                 width: max(0, bounds.width - 76 - 16), height: 16)
     }
 
     @objc private func closeTapped() {
@@ -603,8 +629,78 @@ final class ViewerTitleBar: NSView {
     }
 }
 
-// MARK: - 窗口边缘缩放（画布铺满窗口时四周仍可拖拽调整大小）
+// MARK: - 翻到头时的短暂提示（图片下方、工具栏上方）
 
+/// 只做提示：出现约 0.5 秒后淡出，不吃鼠标事件。
+@MainActor
+final class ViewerToast: NSView {
+    static let height: CGFloat = 30
+    /// 图片区底部到窗口底边的留白（工具栏 62pt）+ 间距。
+    static let bottomOffset: CGFloat = 62 + 10
+
+    private let label = NSTextField(labelWithString: "")
+    private var hideTimer: Timer?
+    private var generation = 0
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 0.88).cgColor
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        label.font = .systemFont(ofSize: 12.5, weight: .medium)
+        label.textColor = .white
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+        alphaValue = 0
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ text: String, in host: NSView, duration: TimeInterval = 0.5) {
+        generation += 1
+        let token = generation
+        hideTimer?.invalidate()
+
+        label.stringValue = text
+        label.sizeToFit()
+        let width = min(max(80, host.bounds.width - 40), label.frame.width + 28)
+        frame = NSRect(x: round((host.bounds.width - width) / 2),
+                       y: Self.bottomOffset, width: width, height: Self.height)
+        label.frame = NSRect(x: 0, y: (Self.height - label.frame.height) / 2,
+                             width: width, height: label.frame.height)
+
+        alphaValue = 0
+        isHidden = false
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.08
+            animator().alphaValue = 1
+        }
+        hideTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.beginHide(token: token) }
+        }
+    }
+
+    private func beginHide(token: Int) {
+        guard generation == token else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.16
+            animator().alphaValue = 0
+        } completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == token else { return }
+                self.isHidden = true
+            }
+        }
+    }
+}
+
+// MARK: - 窗口边缘缩放（画布铺满窗口时四周仍可拖拽调整大小）
 @MainActor
 final class WindowResizeHandle: NSView {
     enum Edge: CaseIterable {
@@ -935,6 +1031,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var toolbar: ViewerToolbar!
     private var resizeHandles: [WindowResizeHandle] = []
     private var titleBar: ViewerTitleBar!
+    private var toast: ViewerToast!
     private var browser = ImageBrowserStore()
     private var settings = ViewerSettings.load()
     private var cancellables = Set<AnyCancellable>()
@@ -1035,6 +1132,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         titleBar.autoresizingMask = [.width, .minYMargin]
         titleBar.onClose = { [weak self] in self?.closeViewer() }
         container.addSubview(titleBar)
+        // 翻到头时的提示条：图片下方、工具栏上方，只在需要时短暂出现。
+        toast = ViewerToast()
+        container.addSubview(toast)
+        browser.onBoundaryReached = { [weak self] isLast in
+            self?.showBoundaryHint(isLast: isLast)
+        }
         // 角手柄最后加入，盖在标题条之上：斜角拖拽优先于「拖动窗口」。
         installResizeHandles(in: container)
 
@@ -1293,6 +1396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func syncUI() {
         window.title = browser.windowTitle
+        titleBar?.fileName = browser.windowTitle
         canvas.viewportSize = scrollView.contentView.bounds.size
         canvas.resizeToContent()
         // 只有「当前文件 / 页码 / 重新打开同文件」变化时才重建渲染任务。
@@ -1308,6 +1412,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             canvas.needsDisplay = true
         }
         toolbar.refresh()
+    }
+
+    /// 翻到第一页/最后一页时在图片下方短暂提示，避免用户以为滚轮坏了。
+    private func showBoundaryHint(isLast: Bool) {
+        guard let container = window?.contentView else { return }
+        toast?.show(isLast ? "已经是最后一页" : "已经是第一页", in: container)
     }
 
     func windowDidResize(_ notification: Notification) {

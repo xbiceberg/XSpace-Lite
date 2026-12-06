@@ -387,6 +387,9 @@ final class ImageBrowserStore: ObservableObject {
     /// A minimised or occluded AppKit window should not pin a full-resolution
     /// SwiftUI canvas. Its selected file and navigation state stay available.
     @Published private(set) var isCanvasRenderingSuspended = false
+    /// 已经在首/尾还想继续翻时的回调（true = 已是最后一张，false = 已是第一张）；
+    /// 由窗口层挂上去弹一个短暂提示，不影响导航状态。
+    var onBoundaryReached: ((Bool) -> Void)?
     private var scanGeneration = 0
     // The current file is rendered before its containing directory has been
     // indexed. Keep directions in order so a key pressed at a folder boundary
@@ -1109,6 +1112,9 @@ final class ImageBrowserStore: ObservableObject {
                 pendingNavigationRuns.removeFirst()
             }
             pendingNavigationRuns.append(offset)
+        } else {
+            // 文件夹只有一张图或已到最边上一张：交给窗口层提示「已经是第一页/最后一页」。
+            onBoundaryReached?(offset > 0)
         }
     }
 
