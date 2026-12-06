@@ -97,7 +97,7 @@ final class SevenZipCompressPanel: NSObject {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = L("压缩文件名和参数")
-        window.level = .floating
+        window.level = AppSettings.archiveWindowFloating ? .floating : .normal
         window.isReleasedWhenClosed = false
 
         let root = NSView(frame: window.contentView!.bounds)
@@ -233,7 +233,7 @@ final class SevenZipExtractPanel: NSObject {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 230),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = L("解压文件")
-        window.level = .floating
+        window.level = AppSettings.archiveWindowFloating ? .floating : .normal
         window.isReleasedWhenClosed = false
         let root = NSView(frame: window.contentView!.bounds)
         window.contentView = root
@@ -326,7 +326,7 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
                               backing: .buffered, defer: false)
         window.title = "7-Zip — \(archive.lastPathComponent)"
         // 压缩包浏览窗口浮在其它软件窗口之上
-        window.level = .floating
+        window.level = AppSettings.archiveWindowFloating ? .floating : .normal
         super.init(window: window)
         window.delegate = self
         // 压缩包浏览窗口在屏幕正中显示

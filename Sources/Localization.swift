@@ -226,6 +226,8 @@ enum Localization {
         "多窗口": "Multiple windows",
         "勾选后看图与 7-Zip 窗口可同时打开多个，最多 5 个": "When enabled, image and 7-Zip windows can be opened side by side, up to 5",
         "勾选后可同时打开最多 5 个看图窗口": "When enabled, up to 5 image viewer windows can be opened at once",
+        "窗口置顶": "Float on top",
+        "勾选后看图窗口浮在其它软件窗口之上": "When enabled, the image viewer floats above other app windows",
         "默认单窗口：新压缩包在原有窗口加载；勾选后可同时打开最多 5 个窗口。": "Single window by default: new archives load in the existing window. Enable to open up to 5 windows at once.",
         "大写字母 (A..Z)": "Capital letters (A..Z)",
         "大小": "size",

@@ -19,12 +19,13 @@ struct ImageViewerSettings: Codable {
     var displayUnit: Int = 0            // 0 = 像素, 1 = 点
     var scalingQuality: Int = 0         // 0 = 像素化（锐利）, 1 = 平滑, 2 = 高质量
     var hdrMode: Int = 0                // 0 = 自动, 1 = 开启, 2 = 关闭
+    var windowFloating: Bool = true     // 看图窗口置顶于其它软件窗口之上
     var cacheClearToken: Int = 0
 
     enum CodingKeys: String, CodingKey {
         case deleteShortcut, previousShortcut, nextShortcut
         case wheelPaging, wheelReversed, middleClickFullscreen, wheelSensitivity, wheelZoomModifier
-        case thumbnailCacheEnabled, clearCacheOnQuit, displayUnit, scalingQuality, hdrMode, cacheClearToken
+        case thumbnailCacheEnabled, clearCacheOnQuit, displayUnit, scalingQuality, hdrMode, windowFloating, cacheClearToken
     }
 
     init(deleteShortcut: KeyShortcut,
@@ -72,6 +73,7 @@ struct ImageViewerSettings: Codable {
         displayUnit = try c.decodeIfPresent(Int.self, forKey: .displayUnit) ?? 0
         scalingQuality = try c.decodeIfPresent(Int.self, forKey: .scalingQuality) ?? 0
         hdrMode = try c.decodeIfPresent(Int.self, forKey: .hdrMode) ?? 0
+        windowFloating = try c.decodeIfPresent(Bool.self, forKey: .windowFloating) ?? true
         cacheClearToken = try c.decodeIfPresent(Int.self, forKey: .cacheClearToken) ?? 0
     }
 
@@ -162,19 +164,36 @@ enum ImageViewer {
         guard FileManager.default.fileExists(atPath: executable.path) else { return false }
 
         let live = ViewerInstanceRegistry.livePIDs()
-        let reuse = !AppSettings.multiWindowViewer || live.count >= ViewerInstanceRegistry.maxInstances
+        let allowMultiple = AppSettings.multiWindowViewer
+        let reuse = !allowMultiple || live.count >= ViewerInstanceRegistry.maxInstances
         if reuse, let target = live.last {
             // 单窗口：让最后一个实例加载新图片，并收起之前遗留的多余实例。
             // 多窗口达上限：同样复用最后一个实例，避免超过 5 个窗口。
             post(urls, to: target, notification: ViewerInstanceRegistry.openNotification)
-            if !AppSettings.multiWindowViewer {
+            if !allowMultiple {
                 for pid in live.dropLast() {
                     post([], to: pid, notification: ViewerInstanceRegistry.closeNotification)
                 }
             }
             return true
         }
-        return launch(urls, executable: executable)
+        return launchAndWaitForRegistration(urls, executable: executable)
+    }
+
+    /// 启动助手后等它完成注册再返回。连续快速双击时，若不等注册，
+    /// 第二次 open 看不到刚启动的实例，单窗口模式下就会多开一个窗口；
+    /// 而且助手在装好通知监听后才注册，等到注册即可保证后续通知不会丢。
+    private static func launchAndWaitForRegistration(_ urls: [URL], executable: URL) -> Bool {
+        let before = Set(ViewerInstanceRegistry.livePIDs())
+        guard launch(urls, executable: executable) else { return false }
+        let deadline = Date().addingTimeInterval(0.8)
+        while Date() < deadline {
+            let current = Set(ViewerInstanceRegistry.livePIDs())
+            if !current.subtracting(before).isEmpty { return true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        // 注册文件暂时不可写也不要卡住用户，助手最终会自行注册。
+        return true
     }
 
     private static func launch(_ urls: [URL], executable: URL) -> Bool {
@@ -507,14 +526,21 @@ extension AppDelegate {
 
         _ = switchButton(L("缩略图缓存"), x: controlX, y: 156, width: 110,
                          action: #selector(toggleViewerThumbnailCache(_:)), on: settings.thumbnailCacheEnabled)
-        let cacheStats = viewerLabel(ImageViewerSettings.cacheStatsText(), frame: NSRect(x: 240, y: 156, width: 140, height: 20))
+        // 缓存统计放到「清除」那行，避免占用首行与置顶/多窗口开关重叠
+        let cacheStats = viewerLabel(ImageViewerSettings.cacheStatsText(), frame: NSRect(x: 206, y: 128, width: 140, height: 20))
         cacheStats.font = NSFont.systemFont(ofSize: 11)
         cacheStats.textColor = NSColor.secondaryLabelColor
         cacheStats.tag = 903
         view.addSubview(cacheStats)
 
+        let floating = NSButton(checkboxWithTitle: L("窗口置顶"), target: self, action: #selector(toggleViewerFloatingCheckbox(_:)))
+        floating.frame = NSRect(x: 240, y: 156, width: 120, height: 22)
+        floating.state = settings.windowFloating ? .on : .off
+        floating.toolTip = L("勾选后看图窗口浮在其它软件窗口之上")
+        view.addSubview(floating)
+
         let multiWindow = NSButton(checkboxWithTitle: L("多窗口"), target: self, action: #selector(toggleViewerMultiWindowCheckbox(_:)))
-        multiWindow.frame = NSRect(x: 390, y: 156, width: 130, height: 22)
+        multiWindow.frame = NSRect(x: 380, y: 156, width: 120, height: 22)
         multiWindow.state = AppSettings.multiWindowViewer ? .on : .off
         multiWindow.toolTip = L("勾选后可同时打开最多 5 个看图窗口")
         view.addSubview(multiWindow)
@@ -555,7 +581,7 @@ extension AppDelegate {
         view.addSubview(hdr)
 
         let cacheNote = viewerLabel(L("缓存仅保存在内存中，不会写入磁盘。"),
-                                   frame: NSRect(x: 206, y: 128, width: 300, height: 14))
+                                   frame: NSRect(x: 118, y: 110, width: 300, height: 14))
         cacheNote.font = NSFont.systemFont(ofSize: 10)
         cacheNote.textColor = NSColor.tertiaryLabelColor
         view.addSubview(cacheNote)
@@ -605,6 +631,12 @@ extension AppDelegate {
 
     @objc private func toggleViewerMultiWindowCheckbox(_ sender: NSButton) {
         AppSettings.multiWindowViewer = sender.state == .on
+    }
+
+    @objc private func toggleViewerFloatingCheckbox(_ sender: NSButton) {
+        var settings = ImageViewerSettings.current
+        settings.windowFloating = sender.state == .on
+        ImageViewerSettings.save(settings)
     }
 
     @objc private func toggleViewerThumbnailCache(_ sender: NSButton) {

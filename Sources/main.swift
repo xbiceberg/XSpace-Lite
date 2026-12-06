@@ -826,6 +826,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
             _ = ImageViewer.open(urls)
         }
+        // 自动化/排查用：XSPACE_OPEN_IMAGES_SEQUENCE=路径1|路径2 模拟同一进程内先后双击两张图
+        if let sequence = ProcessInfo.processInfo.environment["XSPACE_OPEN_IMAGES_SEQUENCE"] {
+            let parts = sequence.split(separator: "|").map {
+                URL(fileURLWithPath: String($0).trimmingCharacters(in: .whitespaces))
+            }
+            if let first = parts.first {
+                _ = ImageViewer.open([first])
+                for (index, rest) in parts.dropFirst().enumerated() {
+                    let delay = (ProcessInfo.processInfo.environment["XSPACE_OPEN_IMAGES_FAST"] != nil)
+                        ? 0.02 : Double(index + 1) * 0.4
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                        _ = ImageViewer.open([rest])
+                    }
+                }
+            }
+        }
         // 自动化/排查用：XSPACE_OPEN_ARCHIVE=路径1,路径2 启动即打开压缩包浏览窗口
         if let archives = ProcessInfo.processInfo.environment["XSPACE_OPEN_ARCHIVE"] {
             for archive in archives.split(separator: ",") {
@@ -1784,6 +1800,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         archiveMultiWindow.frame = NSRect(x: 118, y: 93, width: 220, height: 22)
         archiveMultiWindow.state = AppSettings.multiWindowArchive ? .on : .off
         view.addSubview(archiveMultiWindow)
+        let archiveFloating = NSButton(checkboxWithTitle: L("窗口置顶"), target: self, action: #selector(toggleArchiveFloatingCheckbox(_:)))
+        archiveFloating.frame = NSRect(x: 350, y: 93, width: 120, height: 22)
+        archiveFloating.state = AppSettings.archiveWindowFloating ? .on : .off
+        view.addSubview(archiveFloating)
         let archiveWindowHint = makeLabel(L("默认单窗口：新压缩包在原有窗口加载；勾选后可同时打开最多 5 个窗口。"),
                                           frame: NSRect(x: 118, y: 64, width: 400, height: 20))
         archiveWindowHint.font = NSFont.systemFont(ofSize: 10)
@@ -1808,6 +1828,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func toggleArchiveMultiWindowCheckbox(_ sender: NSButton) {
         AppSettings.multiWindowArchive = sender.state == .on
+    }
+
+    @objc private func toggleArchiveFloatingCheckbox(_ sender: NSButton) {
+        AppSettings.archiveWindowFloating = sender.state == .on
     }
 
     @objc private func setAsDefaultArchiveApp() {

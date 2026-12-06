@@ -33,12 +33,13 @@ struct ViewerSettings: Codable, Equatable {
     var displayUnit: Int = 0            // 0 = 像素, 1 = 点
     var scalingQuality: Int = 0         // 0 = 像素化（锐利）, 1 = 平滑, 2 = 高质量
     var hdrMode: Int = 0                // 0 = 自动, 1 = 开启, 2 = 关闭
+    var windowFloating: Bool = true     // 看图窗口置顶于其它软件窗口之上
     var cacheClearToken: Int = 0        // 设置页点击「清除」时递增
 
     enum CodingKeys: String, CodingKey {
         case deleteShortcut, previousShortcut, nextShortcut
         case wheelPaging, wheelReversed, middleClickFullscreen, wheelSensitivity, wheelZoomModifier
-        case thumbnailCacheEnabled, clearCacheOnQuit, displayUnit, scalingQuality, hdrMode, cacheClearToken
+        case thumbnailCacheEnabled, clearCacheOnQuit, displayUnit, scalingQuality, hdrMode, windowFloating, cacheClearToken
     }
 
     init(deleteShortcut: ViewerKeyShortcut,
@@ -86,6 +87,7 @@ struct ViewerSettings: Codable, Equatable {
         displayUnit = try c.decodeIfPresent(Int.self, forKey: .displayUnit) ?? 0
         scalingQuality = try c.decodeIfPresent(Int.self, forKey: .scalingQuality) ?? 0
         hdrMode = try c.decodeIfPresent(Int.self, forKey: .hdrMode) ?? 0
+        windowFloating = try c.decodeIfPresent(Bool.self, forKey: .windowFloating) ?? true
         cacheClearToken = try c.decodeIfPresent(Int.self, forKey: .cacheClearToken) ?? 0
     }
 
@@ -144,6 +146,8 @@ final class ImageCanvas: NSView {
     var viewportSize: CGSize = .zero
     weak var scrollView: NSScrollView?
     var onImageSizeChanged: ((CGSize) -> Void)?
+    /// 拖入图片/文件夹时交给 AppDelegate 加载
+    var onDropFiles: (([URL]) -> Void)?
     /// 进入 1:1 / 全屏后，下一次布局把图片放到可视区域正中。
     var centerOnNextResize = false
     private var panStart: NSPoint?
@@ -221,6 +225,42 @@ final class ImageCanvas: NSView {
             origin.y = min(max(origin.y, 0), maxY)
         }
         if origin != bounds.origin { scrollView?.contentView.bounds.origin = origin }
+    }
+
+    // MARK: - 拖入图片打开
+
+    private static let dragTypes: [NSPasteboard.PasteboardType] = [.fileURL]
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes(Self.dragTypes)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        registerForDraggedTypes(Self.dragTypes)
+    }
+
+    private func fileURLs(from dragging: NSDraggingInfo) -> [URL] {
+        guard let items = dragging.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] else {
+            return []
+        }
+        return items.filter { $0.isFileURL }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(from: sender).isEmpty ? [] : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(from: sender).isEmpty ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(from: sender)
+        guard !urls.isEmpty else { return false }
+        onDropFiles?(urls)
+        return true
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -666,8 +706,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
         // 看图助手在 Dock 中显示 LumaView 原生图标
         NSApp.applicationIconImage = NSImage(named: "LumaView")
-        ViewerInstanceRegistry.register(Int(ProcessInfo.processInfo.processIdentifier))
+        // 先装好通知监听再登记：主程序以登记为「助手就绪」信号，
+        // 登记之后发出的加载通知必须已经有监听者接收。
         installOpenRequestObservers()
+        ViewerInstanceRegistry.register(Int(ProcessInfo.processInfo.processIdentifier))
         buildMenu()
 
         canvas = ImageCanvas()
@@ -693,6 +735,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.didApplyInitialWindowSize = true
             self.fitWindowToScreen(imageSize: size)
         }
+        // 拖入图片/文件夹：加载第一张，其余作为当前文件夹的浏览项由浏览器处理
+        canvas.onDropFiles = { [weak self] urls in
+            Task { @MainActor in self?.loadDropped(urls) }
+        }
 
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 680))
         container.wantsLayer = true
@@ -704,8 +750,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullScreen],
                           backing: .buffered, defer: false)
         window.title = "XSpace 看图"
-        // 看图窗口浮在其它软件窗口之上，方便对照主程序操作
-        window.level = .floating
+        // 看图窗口默认浮在其它软件窗口之上，可在设置中关闭
+        window.level = settings.windowFloating ? .floating : .normal
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .darkAqua)
@@ -752,6 +798,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         syncUI()
     }
 
+    /// 加载拖入窗口的图片/文件夹（拖放与「打开」通知共用同一入口）
+    @MainActor private func loadDropped(_ urls: [URL]) {
+        guard let first = urls.first(where: { ImageFile.canOpen($0) }) else { return }
+        browser.open(url: first)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     /// 主程序在单窗口模式（或多窗口达到 5 个上限）时，通过分布式通知
     /// 让指定实例直接加载新图片，而不是再启动一个进程。
     private func installOpenRequestObservers() {
@@ -765,13 +819,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                   info["targetPID"] as? Int == pid,
                   let strings = info["urls"] as? [String] else { return }
             let urls = strings.compactMap { URL(string: $0) }
-                .filter { $0.isFileURL && ImageFile.canOpen($0) }
-            guard let first = urls.first else { return }
-            Task { @MainActor in
-                self.browser.open(file: first)
-                self.window.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
-            }
+                .filter { $0.isFileURL }
+            Task { @MainActor in self.loadDropped(urls) }
         })
         notificationObservers.append(center.addObserver(
             forName: ViewerInstanceRegistry.closeNotification, object: nil, queue: .main
@@ -797,6 +846,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let qualities: [NSImageInterpolation] = [.none, .medium, .high]
         canvas.scalingQuality = qualities[min(max(settings.scalingQuality, 0), 2)]
         canvas.needsDisplay = true
+        // 置顶开关改动后 1 秒内生效，无需重开窗口
+        let wanted: NSWindow.Level = settings.windowFloating ? .floating : .normal
+        if window.level != wanted { window.level = wanted }
     }
 
     /// 缓存统计写到共享文件，偏好设置页读取后显示（纯内存缓存，不落盘图片）。

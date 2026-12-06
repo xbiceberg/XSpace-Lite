@@ -271,6 +271,7 @@ enum AppSettings {
     private static let multiWindowViewerKey = "qspacelite.multiWindowViewer"
     private static let multiWindowArchiveKey = "qspacelite.multiWindowArchive"
     private static let multiWindowMigratedKey = "qspacelite.multiWindowMigrated"
+    private static let archiveWindowFloatingKey = "qspacelite.archiveWindowFloating"
 
     static var defaultPaneURLs: [URL] {
         let fm = FileManager.default
@@ -413,6 +414,12 @@ enum AppSettings {
     static var multiWindowArchive: Bool {
         get { migrateMultiWindowIfNeeded(); return defaults.bool(forKey: multiWindowArchiveKey) }
         set { migrateMultiWindowIfNeeded(); defaults.set(newValue, forKey: multiWindowArchiveKey) }
+    }
+
+    /// 7-Zip 窗口是否置顶于其它软件窗口之上。默认开启。
+    static var archiveWindowFloating: Bool {
+        get { defaults.object(forKey: archiveWindowFloatingKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: archiveWindowFloatingKey) }
     }
 
     /// 已配置的 NAS 挂载点（不含密码，密码在 Keychain）
