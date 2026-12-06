@@ -818,6 +818,13 @@ final class ImageBrowserStore: ObservableObject {
 
     func next() { navigate(by: 1) }
 
+    /// 磁盘上的像素被改写后（如翻转保存）重新解码当前文件，并把视图旋转/缩放复位。
+    func reloadSelectedImage() {
+        guard selectedIndex != nil, selectedURL != nil else { return }
+        resetViewport()
+        loadSelectedPage()
+    }
+
     func zoomIn() { zoom = min(zoom * 1.25, 12) }
     func zoomOut() { zoom = max(zoom / 1.25, 0.15) }
     func fitImage() { zoom = 1 }

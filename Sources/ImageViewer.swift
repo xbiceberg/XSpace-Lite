@@ -22,6 +22,9 @@ struct ImageViewerSettings: Codable {
     var deleteShortcut: KeyShortcut
     var previousShortcut: KeyShortcut
     var nextShortcut: KeyShortcut
+    /// 向左/向右翻转，执行后会把旋转结果直接写回原文件。
+    var rotateLeftShortcut: KeyShortcut
+    var rotateRightShortcut: KeyShortcut
     var wheelPaging: Bool
     var wheelReversed: Bool
     var middleClickFullscreen: Bool
@@ -39,6 +42,7 @@ struct ImageViewerSettings: Codable {
 
     enum CodingKeys: String, CodingKey {
         case deleteShortcut, previousShortcut, nextShortcut
+        case rotateLeftShortcut, rotateRightShortcut
         case wheelPaging, wheelReversed, middleClickFullscreen, wheelSensitivity, wheelZoomModifier
         case thumbnailCacheEnabled, clearCacheOnQuit, displayUnit, scalingQuality, hdrMode, windowFloating, cacheClearToken
     }
@@ -46,6 +50,8 @@ struct ImageViewerSettings: Codable {
     init(deleteShortcut: KeyShortcut,
          previousShortcut: KeyShortcut,
          nextShortcut: KeyShortcut,
+         rotateLeftShortcut: KeyShortcut = ImageViewerSettings.defaultRotateLeft,
+         rotateRightShortcut: KeyShortcut = ImageViewerSettings.defaultRotateRight,
          wheelPaging: Bool,
          wheelReversed: Bool,
          middleClickFullscreen: Bool,
@@ -60,6 +66,8 @@ struct ImageViewerSettings: Codable {
         self.deleteShortcut = deleteShortcut
         self.previousShortcut = previousShortcut
         self.nextShortcut = nextShortcut
+        self.rotateLeftShortcut = rotateLeftShortcut
+        self.rotateRightShortcut = rotateRightShortcut
         self.wheelPaging = wheelPaging
         self.wheelReversed = wheelReversed
         self.middleClickFullscreen = middleClickFullscreen
@@ -78,6 +86,8 @@ struct ImageViewerSettings: Codable {
         deleteShortcut = try c.decode(KeyShortcut.self, forKey: .deleteShortcut)
         previousShortcut = try c.decode(KeyShortcut.self, forKey: .previousShortcut)
         nextShortcut = try c.decode(KeyShortcut.self, forKey: .nextShortcut)
+        rotateLeftShortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .rotateLeftShortcut) ?? Self.defaultRotateLeft
+        rotateRightShortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .rotateRightShortcut) ?? Self.defaultRotateRight
         wheelPaging = try c.decode(Bool.self, forKey: .wheelPaging)
         wheelReversed = try c.decode(Bool.self, forKey: .wheelReversed)
         middleClickFullscreen = try c.decode(Bool.self, forKey: .middleClickFullscreen)
@@ -91,6 +101,18 @@ struct ImageViewerSettings: Codable {
         windowFloating = try c.decodeIfPresent(Bool.self, forKey: .windowFloating) ?? true
         cacheClearToken = try c.decodeIfPresent(Int.self, forKey: .cacheClearToken) ?? 0
     }
+
+    /// 翻转默认 ⌘← / ⌘→：方向直观且不与纯方向键翻页冲突。
+    static let defaultRotateLeft = KeyShortcut(
+        keyCode: 123,
+        modifiers: NSEvent.ModifierFlags.command.rawValue,
+        keyTitle: "←"
+    )
+    static let defaultRotateRight = KeyShortcut(
+        keyCode: 124,
+        modifiers: NSEvent.ModifierFlags.command.rawValue,
+        keyTitle: "→"
+    )
 
     static let defaults = ImageViewerSettings(
         deleteShortcut: KeyShortcut(keyCode: 51, modifiers: 0, keyTitle: "⌫"),
@@ -133,6 +155,8 @@ struct ImageViewerSettings: Codable {
         fixed.deleteShortcut = readable(decoded.deleteShortcut)
         fixed.previousShortcut = readable(decoded.previousShortcut)
         fixed.nextShortcut = readable(decoded.nextShortcut)
+        fixed.rotateLeftShortcut = readable(decoded.rotateLeftShortcut)
+        fixed.rotateRightShortcut = readable(decoded.rotateRightShortcut)
         return fixed
     }
 
@@ -474,14 +498,19 @@ extension AppDelegate {
         content.addSubview(shortcutTitle)
 
         let defaults = ImageViewerSettings.current
-        let rows: [(String, CGFloat, KeyShortcut, (inout ImageViewerSettings, KeyShortcut) -> Void)] = [
-            (L("移到废纸篓"), 426, defaults.deleteShortcut, { $0.deleteShortcut = $1 }),
-            (L("上一张"), 400, defaults.previousShortcut, { $0.previousShortcut = $1 }),
-            (L("下一张"), 374, defaults.nextShortcut, { $0.nextShortcut = $1 })
+        // 左列：文件操作；右列：翻转（执行后会把旋转结果写回原文件）。
+        let leftColumnX: CGFloat = rowLabelX
+        let rightColumnX: CGFloat = 330
+        let rows: [(String, CGFloat, CGFloat, CGFloat, KeyShortcut, (inout ImageViewerSettings, KeyShortcut) -> Void)] = [
+            (L("移到废纸篓"), leftColumnX, 426, 196, defaults.deleteShortcut, { $0.deleteShortcut = $1 }),
+            (L("上一张"), leftColumnX, 400, 196, defaults.previousShortcut, { $0.previousShortcut = $1 }),
+            (L("下一张"), leftColumnX, 374, 196, defaults.nextShortcut, { $0.nextShortcut = $1 }),
+            (L("向左翻转"), rightColumnX, 426, 408, defaults.rotateLeftShortcut, { $0.rotateLeftShortcut = $1 }),
+            (L("向右翻转"), rightColumnX, 400, 408, defaults.rotateRightShortcut, { $0.rotateRightShortcut = $1 })
         ]
-        for (name, y, initial, apply) in rows {
-            content.addSubview(viewerLabel(name, frame: NSRect(x: rowLabelX, y: y, width: 90, height: 20)))
-            let recorder = ViewerShortcutRecorder(frame: NSRect(x: 196, y: y - 3, width: 120, height: 26))
+        for (name, x, y, recorderX, initial, apply) in rows {
+            content.addSubview(viewerLabel(name, frame: NSRect(x: x, y: y, width: 74, height: 20)))
+            let recorder = ViewerShortcutRecorder(frame: NSRect(x: recorderX, y: y - 3, width: 106, height: 26))
             recorder.getShortcut = { initial }
             recorder.setShortcut = { shortcut in
                 var settings = ImageViewerSettings.current
@@ -493,6 +522,11 @@ extension AppDelegate {
             recorder.refresh()
             content.addSubview(recorder)
         }
+        let rotateHint = viewerLabel(L("翻转快捷键会把结果直接保存到原文件"),
+                                     frame: NSRect(x: rightColumnX, y: 374, width: 200, height: 20))
+        rotateHint.font = NSFont.systemFont(ofSize: 10)
+        rotateHint.textColor = NSColor.tertiaryLabelColor
+        content.addSubview(rotateHint)
 
         // MARK: 鼠标
         content.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 132, width: cardW, height: 216)))

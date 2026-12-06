@@ -35,6 +35,9 @@ struct ViewerSettings: Codable, Equatable {
     var deleteShortcut: ViewerKeyShortcut
     var previousShortcut: ViewerKeyShortcut
     var nextShortcut: ViewerKeyShortcut
+    /// 向左/向右翻转，触发后直接把结果写回原文件。
+    var rotateLeftShortcut: ViewerKeyShortcut
+    var rotateRightShortcut: ViewerKeyShortcut
     var wheelPaging: Bool
     var wheelReversed: Bool
     var middleClickFullscreen: Bool
@@ -52,6 +55,7 @@ struct ViewerSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case deleteShortcut, previousShortcut, nextShortcut
+        case rotateLeftShortcut, rotateRightShortcut
         case wheelPaging, wheelReversed, middleClickFullscreen, wheelSensitivity, wheelZoomModifier
         case thumbnailCacheEnabled, clearCacheOnQuit, displayUnit, scalingQuality, hdrMode, windowFloating, cacheClearToken
     }
@@ -59,6 +63,8 @@ struct ViewerSettings: Codable, Equatable {
     init(deleteShortcut: ViewerKeyShortcut,
          previousShortcut: ViewerKeyShortcut,
          nextShortcut: ViewerKeyShortcut,
+         rotateLeftShortcut: ViewerKeyShortcut = ViewerSettings.defaultRotateLeft,
+         rotateRightShortcut: ViewerKeyShortcut = ViewerSettings.defaultRotateRight,
          wheelPaging: Bool,
          wheelReversed: Bool,
          middleClickFullscreen: Bool,
@@ -73,6 +79,8 @@ struct ViewerSettings: Codable, Equatable {
         self.deleteShortcut = deleteShortcut
         self.previousShortcut = previousShortcut
         self.nextShortcut = nextShortcut
+        self.rotateLeftShortcut = rotateLeftShortcut
+        self.rotateRightShortcut = rotateRightShortcut
         self.wheelPaging = wheelPaging
         self.wheelReversed = wheelReversed
         self.middleClickFullscreen = middleClickFullscreen
@@ -91,6 +99,8 @@ struct ViewerSettings: Codable, Equatable {
         deleteShortcut = try c.decode(ViewerKeyShortcut.self, forKey: .deleteShortcut)
         previousShortcut = try c.decode(ViewerKeyShortcut.self, forKey: .previousShortcut)
         nextShortcut = try c.decode(ViewerKeyShortcut.self, forKey: .nextShortcut)
+        rotateLeftShortcut = try c.decodeIfPresent(ViewerKeyShortcut.self, forKey: .rotateLeftShortcut) ?? Self.defaultRotateLeft
+        rotateRightShortcut = try c.decodeIfPresent(ViewerKeyShortcut.self, forKey: .rotateRightShortcut) ?? Self.defaultRotateRight
         wheelPaging = try c.decode(Bool.self, forKey: .wheelPaging)
         wheelReversed = try c.decode(Bool.self, forKey: .wheelReversed)
         middleClickFullscreen = try c.decode(Bool.self, forKey: .middleClickFullscreen)
@@ -104,6 +114,18 @@ struct ViewerSettings: Codable, Equatable {
         windowFloating = try c.decodeIfPresent(Bool.self, forKey: .windowFloating) ?? true
         cacheClearToken = try c.decodeIfPresent(Int.self, forKey: .cacheClearToken) ?? 0
     }
+
+    /// 与主程序偏好设置里的默认值保持一致：⌘← / ⌘→。
+    static let defaultRotateLeft = ViewerKeyShortcut(
+        keyCode: 123,
+        modifiers: NSEvent.ModifierFlags.command.rawValue,
+        keyTitle: "←"
+    )
+    static let defaultRotateRight = ViewerKeyShortcut(
+        keyCode: 124,
+        modifiers: NSEvent.ModifierFlags.command.rawValue,
+        keyTitle: "→"
+    )
 
     static let defaults = ViewerSettings(
         deleteShortcut: ViewerKeyShortcut(keyCode: 51, modifiers: 0, keyTitle: "⌫"),
@@ -392,8 +414,8 @@ final class ViewerToolbar: NSView {
     private let fit = symbolButton("aspectratio", tooltip: "1:1 显示 / 适配窗口", target: nil, action: #selector(fitAction))
     private let previous = symbolButton("chevron.left", tooltip: "上一张", target: nil, action: #selector(previousAction))
     private let next = symbolButton("chevron.right", tooltip: "下一张", target: nil, action: #selector(nextAction))
-    private let rotateLeft = symbolButton("rotate.left", tooltip: "向左旋转", target: nil, action: #selector(rotateLeftAction))
-    private let rotateRight = symbolButton("rotate.right", tooltip: "向右旋转", target: nil, action: #selector(rotateRightAction))
+    private let rotateLeft = symbolButton("rotate.left", tooltip: "临时向左旋转（不写文件）；⌘← 向左翻转并保存", target: nil, action: #selector(rotateLeftAction))
+    private let rotateRight = symbolButton("rotate.right", tooltip: "临时向右旋转（不写文件）；⌘→ 向右翻转并保存", target: nil, action: #selector(rotateRightAction))
     private let crop = symbolButton("crop", tooltip: "裁剪图片", target: nil, action: #selector(cropAction))
     private let separator1 = NSView()
     private let separator2 = NSView()
@@ -1058,6 +1080,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var activityToken: NSObjectProtocol?
     /// 正在走关闭流程（避免 windowWillClose 与 closeViewer 互相重入）。
     private var isClosing = false
+    /// 翻转写盘进行中，避免连按快捷键排队写同一个文件。
+    private var isRotatingAndSaving = false
 
     /// 滚轮翻页节流：90% 固定为 0.2 秒，避免一次连续滚动翻太快。
     /// 0% = 0.80s，90% = 0.20s，100% = 0.12s。
@@ -1329,6 +1353,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             if settings.previousShortcut.matches(event) { browser.previous(); return nil }
             if settings.nextShortcut.matches(event) { browser.next(); return nil }
+            if settings.rotateLeftShortcut.matches(event) { rotateAndSave(clockwise: false); return nil }
+            if settings.rotateRightShortcut.matches(event) { rotateAndSave(clockwise: true); return nil }
             // ↑ / ↓ 默认与 ← / → 等效翻页，不作为可录制的快捷键展示。
             if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 if event.keyCode == 126 { browser.previous(); return nil }
@@ -1427,6 +1453,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func showBoundaryHint(isLast: Bool) {
         guard let container = window?.contentView else { return }
         toast?.show(isLast ? "已经是最后一张图了" : "已经是第一张图了", in: container)
+    }
+
+    /// 翻转并把结果写回原文件：大图编码在后台做，完成后重新解码当前图（旋转已落在像素上，视图归零）。
+    private func rotateAndSave(clockwise: Bool) {
+        guard let url = browser.selectedURL else { return }
+        guard !isRotatingAndSaving else { return }
+        guard let container = window?.contentView else { return }
+
+        if browser.hasMultiplePDFPages || url.pathExtension.lowercased() == "pdf" {
+            toast?.show("PDF 不支持写回，已临时翻转", in: container)
+            browser.rotate(by: clockwise ? 90 : -90)
+            return
+        }
+
+        isRotatingAndSaving = true
+        toast?.show("正在翻转并保存…", in: container)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = ImageRotationWriter.rotateInPlace(url: url, clockwise: clockwise)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isRotatingAndSaving = false
+                guard let container = self.window?.contentView else { return }
+                self.toast?.show(outcome.message, in: container)
+                if outcome.saved {
+                    // 像素已经在磁盘上转过了，视图旋转必须归零，否则会看见两次旋转。
+                    self.browser.reloadSelectedImage()
+                }
+            }
+        }
     }
 
     func windowDidResize(_ notification: Notification) {
