@@ -820,6 +820,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if ProcessInfo.processInfo.environment["XSPACE_OPEN_BULK_RENAME"] != nil {
             currentController().openBulkRename()
         }
+        // 自动化/排查用：XSPACE_OPEN_ABOUT=1 启动即打开「关于」窗口
+        if ProcessInfo.processInfo.environment["XSPACE_OPEN_ABOUT"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.showAbout()
+            }
+        }
         // 自动化/排查用：XSPACE_START_SCREENSHOT=1 启动即进入截图选区，便于验证整屏定格
         if ProcessInfo.processInfo.environment["XSPACE_START_SCREENSHOT"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
