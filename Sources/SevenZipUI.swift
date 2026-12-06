@@ -78,6 +78,9 @@ final class SevenZipCompressPanel: NSObject {
     private var directory: URL
     private var defaultBaseName: String
 
+    /// 支持的压缩格式，顺序与「压缩格式」下拉项一致
+    static let formatCodes = ["7z", "zip", "tar"]
+
     init(directory: URL, defaultBaseName: String) {
         self.directory = directory
         self.defaultBaseName = defaultBaseName
@@ -122,8 +125,9 @@ final class SevenZipCompressPanel: NSObject {
         formatPopup = PanelUI.popup([L("7z（推荐）"), "ZIP", "TAR"], frame: NSRect(x: 120, y: 284, width: 180, height: 24))
         let formatIndex = ["7z", "zip", "tar"].firstIndex(of: AppSettings.sevenZipFormat) ?? 0
         formatPopup.selectItem(at: formatIndex)
-        let defaultExt = ["7z", "zip", "tar"][formatIndex]
-        nameField.stringValue = "\(defaultBaseName).\(defaultExt)"
+        formatPopup.target = self
+        formatPopup.action = #selector(formatChanged(_:))
+        nameField.stringValue = "\(defaultBaseName).\(SevenZipCompressPanel.formatCodes[formatIndex])"
         root.addSubview(formatPopup)
 
         addLabel(L("压缩级别："), 24, 250, 90)
@@ -171,13 +175,41 @@ final class SevenZipCompressPanel: NSObject {
         window.initialFirstResponder = nameField
     }
 
+    /// 把用户输入的文件名剥成「基名」：去掉末尾多余的点与已知压缩后缀，保留中间的点
+    /// （"my.backup.7z" → "my.backup"；"trailing.7z." → "trailing"；"a.b.c" 不变）
+    static func archiveBaseName(_ raw: String, fallback: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return fallback }
+        // 两轮足够处理 "x.7z." 这类「后缀 + 尾点」的输入
+        for _ in 0..<2 {
+            while name.hasSuffix(".") { name.removeLast() }
+            let ext = (name as NSString).pathExtension.lowercased()
+            guard formatCodes.contains(ext) else { break }
+            name = (name as NSString).deletingPathExtension
+        }
+        while name.hasSuffix(".") { name.removeLast() }
+        return name.isEmpty ? fallback : name
+    }
+
+    /// 切换压缩格式时同步压缩文件名的后缀，保留用户已输入的基名
+    @objc private func formatChanged(_ sender: NSPopUpButton) {
+        let index = min(max(sender.indexOfSelectedItem, 0), Self.formatCodes.count - 1)
+        let newExt = Self.formatCodes[index]
+        let base = Self.archiveBaseName(nameField.stringValue, fallback: defaultBaseName)
+        nameField.stringValue = "\(base).\(newExt)"
+        // 光标落到末尾，方便接着改名字
+        if let editor = nameField.currentEditor() {
+            editor.selectedRange = NSRange(location: (nameField.stringValue as NSString).length, length: 0)
+        }
+    }
+
     @objc private func confirm(_ sender: Any) {
         let rawName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawName.isEmpty else {
             Dialog.alert(title: L("请输入压缩文件名"), message: L("压缩文件名不能为空。"), window: window)
             return
         }
-        let formats = ["7z", "zip", "tar"]
+        let formats = Self.formatCodes
         let format = formats[min(max(formatPopup.indexOfSelectedItem, 0), formats.count - 1)]
         let levels = [0, 1, 3, 5, 7, 9]
         let dicts = [8, 16, 32, 64, 128, 256]
@@ -189,12 +221,9 @@ final class SevenZipCompressPanel: NSObject {
         options.password = passwordField.stringValue
         options.deleteSource = deleteCheck.state == .on
 
-        var name = rawName
-        let wantedExt = options.fileExtension
-        if (name as NSString).pathExtension.lowercased() != wantedExt {
-            name = "\(name).\(wantedExt)"
-        }
-        let archive = directory.appendingPathComponent(name)
+        // 以当前所选格式的后缀为准，用户手写的旧后缀（如 .7z）会被替换而不是叠加
+        let base = Self.archiveBaseName(rawName, fallback: defaultBaseName)
+        let archive = directory.appendingPathComponent("\(base).\(options.fileExtension)")
         onConfirm?(archive, options)
         NSApp.stopModal()
         window.orderOut(nil)
