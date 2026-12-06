@@ -1138,6 +1138,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         browser.onBoundaryReached = { [weak self] isLast in
             self?.showBoundaryHint(isLast: isLast)
         }
+        browser.onArrivedAtBoundary = { [weak self] isLast in
+            self?.showArrivalHint(isLast: isLast)
+        }
         // 角手柄最后加入，盖在标题条之上：斜角拖拽优先于「拖动窗口」。
         installResizeHandles(in: container)
 
@@ -1414,10 +1417,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         toolbar.refresh()
     }
 
-    /// 翻到第一页/最后一页时在图片下方短暂提示，避免用户以为滚轮坏了。
+    /// 刚好翻到第一张/最后一张时提示一次。
+    private func showArrivalHint(isLast: Bool) {
+        guard let container = window?.contentView else { return }
+        toast?.show(isLast ? "这是最后一张图" : "这是第一张图", in: container)
+    }
+
+    /// 已经到头了还继续翻：区别于「刚好翻到」的提示，文案换成「已经是…了」。
     private func showBoundaryHint(isLast: Bool) {
         guard let container = window?.contentView else { return }
-        toast?.show(isLast ? "已经是最后一页" : "已经是第一页", in: container)
+        toast?.show(isLast ? "已经是最后一张图了" : "已经是第一张图了", in: container)
     }
 
     func windowDidResize(_ notification: Notification) {

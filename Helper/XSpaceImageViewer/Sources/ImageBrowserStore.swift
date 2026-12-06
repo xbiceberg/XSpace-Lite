@@ -390,6 +390,8 @@ final class ImageBrowserStore: ObservableObject {
     /// 已经在首/尾还想继续翻时的回调（true = 已是最后一张，false = 已是第一张）；
     /// 由窗口层挂上去弹一个短暂提示，不影响导航状态。
     var onBoundaryReached: ((Bool) -> Void)?
+    /// 刚好切到首/尾那张图的回调（true = 这是最后一张），比 onBoundaryReached 早一步。
+    var onArrivedAtBoundary: ((Bool) -> Void)?
     private var scanGeneration = 0
     // The current file is rendered before its containing directory has been
     // indexed. Keep directions in order so a key pressed at a folder boundary
@@ -727,6 +729,15 @@ final class ImageBrowserStore: ObservableObject {
         prefetchNavigationNeighbours(around: index)
         prefetchFollowingRenders(around: index, immediate: immediatePrefetch)
         loadSelectedPage()
+        // 刚好翻到首/尾这张：先告诉用户「这是最后一张」，再翻才提示「已经是最后一张了」。
+        // 单文件与 PDF（同一文件多页）不需要这种提示。
+        if files.count > 1, !isPDF {
+            if index == files.count - 1 {
+                onArrivedAtBoundary?(true)
+            } else if index == 0 {
+                onArrivedAtBoundary?(false)
+            }
+        }
     }
 
     func previousPage() { if hasPreviousPage { selectPDFPage(pdfPageIndex - 1) } }
