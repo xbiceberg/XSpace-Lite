@@ -1,5 +1,20 @@
 import Foundation
 import AppKit
+import UniformTypeIdentifiers
+
+/// 仅排查用：XSPACE_DEBUG_LOG=1 时把关键路径写到临时日志，默认完全关闭。
+func viewerDebugLog(_ text: String) {
+    guard ProcessInfo.processInfo.environment["XSPACE_DEBUG_LOG"] != nil else { return }
+    let line = "\(String(format: "%.3f", Date().timeIntervalSince1970)) [main] \(text)\n"
+    let path = "/tmp/xspace-viewer-debug.log"
+    if let handle = FileHandle(forWritingAtPath: path) {
+        handle.seekToEndOfFile()
+        handle.write(Data(line.utf8))
+        handle.closeFile()
+    } else {
+        try? line.write(toFile: path, atomically: true, encoding: .utf8)
+    }
+}
 
 // MARK: - 看图助手设置（与主程序共享，助手每秒热加载）
 
@@ -166,10 +181,16 @@ enum ImageViewer {
         let live = ViewerInstanceRegistry.livePIDs()
         let allowMultiple = AppSettings.multiWindowViewer
         let reuse = !allowMultiple || live.count >= ViewerInstanceRegistry.maxInstances
+        viewerDebugLog("open urls=\(urls.map(\.lastPathComponent)) live=\(live) allowMultiple=\(allowMultiple) reuse=\(reuse)")
         if reuse, let target = live.last {
             // 单窗口：让最后一个实例加载新图片，并收起之前遗留的多余实例。
             // 多窗口达上限：同样复用最后一个实例，避免超过 5 个窗口。
+            viewerDebugLog("post open to target PID=\(target)")
             post(urls, to: target, notification: ViewerInstanceRegistry.openNotification)
+            // 由当前前台的主程序主动把激活权交给看图助手：助手在后台时
+            // AppKit 会推迟窗口重绘，表现为「双击后还是旧图，点一下窗口才刷新」。
+            NSRunningApplication(processIdentifier: pid_t(target))?
+                .activate(options: [.activateAllWindows])
             if !allowMultiple {
                 for pid in live.dropLast() {
                     post([], to: pid, notification: ViewerInstanceRegistry.closeNotification)
@@ -422,31 +443,45 @@ extension AppDelegate {
     func imageViewerTabItem() -> NSTabViewItem {
         let item = NSTabViewItem(identifier: "imageViewer")
         item.label = L("看图")
-        // 580 与偏好设置 NSTabView 的内容区等高，避免顶部出现一大片空白。
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 580))
+        // 内容比可视区略高：放进滚动视图，卡片之间保持统一 12pt 间距，不压缩行距。
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 580))
         let titleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
         let cardX: CGFloat = 8
         let cardW: CGFloat = 528
-        let labelX: CGFloat = 14
-        let labelW: CGFloat = 96 // 足够容纳「处理 HDR 图片」，不会被裁切
-        let controlX: CGFloat = 118
+        let labelX: CGFloat = 34
+        let labelW: CGFloat = 76
+        let rowLabelX: CGFloat = 118
+
+        // MARK: 文件关联
+        content.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 492, width: cardW, height: 76)))
+        let assocTitle = viewerLabel(L("文件关联"), frame: NSRect(x: labelX, y: 540, width: labelW, height: 20), alignment: .right)
+        assocTitle.font = titleFont
+        content.addSubview(assocTitle)
+        let assocDesc = viewerLabel(L("将 XSpace 设为常见图片格式的默认打开方式，双击即可看图。"),
+                                    frame: NSRect(x: rowLabelX, y: 540, width: 400, height: 20))
+        assocDesc.font = NSFont.systemFont(ofSize: 11)
+        assocDesc.textColor = NSColor.secondaryLabelColor
+        content.addSubview(assocDesc)
+        let setDefault = NSButton(title: L("设为默认看图软件"), target: self, action: #selector(setAsDefaultImageViewer))
+        setDefault.frame = NSRect(x: rowLabelX, y: 504, width: 160, height: 28)
+        setDefault.bezelStyle = .rounded
+        content.addSubview(setDefault)
 
         // MARK: 快捷键
-        // 三块卡片统一 12pt 外边距、12pt 间距；去掉录制说明后收紧高度。
-        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 434, width: cardW, height: 134)))
-        let shortcutTitle = viewerLabel(L("快捷键"), frame: NSRect(x: labelX, y: 540, width: labelW, height: 20), alignment: .right)
+        content.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 360, width: cardW, height: 120)))
+        let shortcutTitle = viewerLabel(L("快捷键"), frame: NSRect(x: labelX, y: 454, width: labelW, height: 20), alignment: .right)
         shortcutTitle.font = titleFont
-        view.addSubview(shortcutTitle)
+        content.addSubview(shortcutTitle)
 
         let defaults = ImageViewerSettings.current
         let rows: [(String, CGFloat, KeyShortcut, (inout ImageViewerSettings, KeyShortcut) -> Void)] = [
-            (L("移到废纸篓"), 510, defaults.deleteShortcut, { $0.deleteShortcut = $1 }),
-            (L("上一张"), 480, defaults.previousShortcut, { $0.previousShortcut = $1 }),
-            (L("下一张"), 450, defaults.nextShortcut, { $0.nextShortcut = $1 })
+            (L("移到废纸篓"), 426, defaults.deleteShortcut, { $0.deleteShortcut = $1 }),
+            (L("上一张"), 400, defaults.previousShortcut, { $0.previousShortcut = $1 }),
+            (L("下一张"), 374, defaults.nextShortcut, { $0.nextShortcut = $1 })
         ]
         for (name, y, initial, apply) in rows {
-            view.addSubview(viewerLabel(name, frame: NSRect(x: controlX, y: y, width: 90, height: 20)))
-            let recorder = ViewerShortcutRecorder(frame: NSRect(x: 224, y: y - 3, width: 120, height: 26))
+            content.addSubview(viewerLabel(name, frame: NSRect(x: rowLabelX, y: y, width: 90, height: 20)))
+            let recorder = ViewerShortcutRecorder(frame: NSRect(x: 196, y: y - 3, width: 120, height: 26))
             recorder.getShortcut = { initial }
             recorder.setShortcut = { shortcut in
                 var settings = ImageViewerSettings.current
@@ -456,14 +491,14 @@ extension AppDelegate {
                 recorder.refresh()
             }
             recorder.refresh()
-            view.addSubview(recorder)
+            content.addSubview(recorder)
         }
 
         // MARK: 鼠标
-        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 196, width: cardW, height: 226)))
-        let mouseTitle = viewerLabel(L("鼠标"), frame: NSRect(x: labelX, y: 394, width: labelW, height: 20), alignment: .right)
+        content.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 132, width: cardW, height: 216)))
+        let mouseTitle = viewerLabel(L("鼠标"), frame: NSRect(x: labelX, y: 322, width: labelW, height: 20), alignment: .right)
         mouseTitle.font = titleFont
-        view.addSubview(mouseTitle)
+        content.addSubview(mouseTitle)
 
         let settings = ImageViewerSettings.current
         func switchButton(_ title: String, x: CGFloat, y: CGFloat, width: CGFloat, action: Selector, on: Bool) -> NSButton {
@@ -471,29 +506,29 @@ extension AppDelegate {
             button.frame = NSRect(x: x, y: y, width: width, height: 20)
             button.setButtonType(.switch)
             button.state = on ? .on : .off
-            view.addSubview(button)
+            content.addSubview(button)
             return button
         }
-        _ = switchButton(L("滚轮翻页（向下 = 下一张）"), x: controlX, y: 388, width: 240, action: #selector(toggleViewerWheelPaging(_:)), on: settings.wheelPaging)
-        _ = switchButton(L("反转滚轮方向"), x: controlX, y: 358, width: 240, action: #selector(toggleViewerWheelReverse(_:)), on: settings.wheelReversed)
-        _ = switchButton(L("鼠标中键切换全屏"), x: controlX, y: 328, width: 240, action: #selector(toggleViewerMiddleClick(_:)), on: settings.middleClickFullscreen)
+        _ = switchButton(L("滚轮翻页（向下 = 下一张）"), x: rowLabelX, y: 296, width: 240, action: #selector(toggleViewerWheelPaging(_:)), on: settings.wheelPaging)
+        _ = switchButton(L("反转滚轮方向"), x: rowLabelX, y: 268, width: 240, action: #selector(toggleViewerWheelReverse(_:)), on: settings.wheelReversed)
+        _ = switchButton(L("鼠标中键切换全屏"), x: rowLabelX, y: 240, width: 240, action: #selector(toggleViewerMiddleClick(_:)), on: settings.middleClickFullscreen)
 
-        view.addSubview(viewerLabel(L("翻页灵敏度"), frame: NSRect(x: controlX, y: 298, width: 76, height: 20)))
+        content.addSubview(viewerLabel(L("翻页灵敏度"), frame: NSRect(x: rowLabelX, y: 212, width: 76, height: 20)))
         let sensitivity = NSSlider(value: settings.wheelSensitivity, minValue: 0, maxValue: 1,
                                    target: self, action: #selector(changeViewerWheelSensitivity(_:)))
-        sensitivity.frame = NSRect(x: 198, y: 294, width: 250, height: 20)
+        sensitivity.frame = NSRect(x: 196, y: 208, width: 200, height: 20)
         sensitivity.isContinuous = true
-        view.addSubview(sensitivity)
+        content.addSubview(sensitivity)
         let sensitivityValue = viewerLabel("\(Int(settings.wheelSensitivity * 100))%",
-                                           frame: NSRect(x: 458, y: 298, width: 56, height: 20), alignment: .right)
+                                           frame: NSRect(x: 402, y: 212, width: 50, height: 20), alignment: .right)
         sensitivityValue.tag = 902
         sensitivityValue.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         sensitivityValue.textColor = NSColor.secondaryLabelColor
-        view.addSubview(sensitivityValue)
+        content.addSubview(sensitivityValue)
 
-        view.addSubview(viewerLabel(L("滚轮缩放修饰键"), frame: NSRect(x: labelX, y: 264, width: labelW, height: 20), alignment: .right))
+        content.addSubview(viewerLabel(L("滚轮缩放修饰键"), frame: NSRect(x: rowLabelX, y: 184, width: 96, height: 20)))
         var modifierValue = settings.wheelZoomModifier
-        let modifierRecorder = ViewerModifierRecorder(frame: NSRect(x: 224, y: 260, width: 220, height: 26))
+        let modifierRecorder = ViewerModifierRecorder(frame: NSRect(x: 220, y: 180, width: 220, height: 26))
         modifierRecorder.tag = 905
         modifierRecorder.getModifier = { modifierValue }
         modifierRecorder.setModifier = { flags in
@@ -504,89 +539,58 @@ extension AppDelegate {
             modifierRecorder.refresh()
         }
         modifierRecorder.refresh()
-        view.addSubview(modifierRecorder)
+        content.addSubview(modifierRecorder)
 
         let modifierHint = viewerLabel(L("点击方框按下 ⌘ / ⌥ / ⌃ / ⇧ 更换；按住滚轮 5%–300% 缩放"),
-                                       frame: NSRect(x: 224, y: 242, width: 300, height: 14))
+                                       frame: NSRect(x: 220, y: 166, width: 300, height: 14))
         modifierHint.font = NSFont.systemFont(ofSize: 10)
         modifierHint.textColor = NSColor.tertiaryLabelColor
-        view.addSubview(modifierHint)
+        content.addSubview(modifierHint)
 
         let resetModifier = NSButton(title: L("恢复默认快捷键"), target: self,
                                      action: #selector(resetViewerWheelZoomModifier(_:)))
-        resetModifier.frame = NSRect(x: 224, y: 216, width: 130, height: 24)
+        resetModifier.frame = NSRect(x: rowLabelX, y: 138, width: 130, height: 24)
         resetModifier.bezelStyle = .rounded
-        view.addSubview(resetModifier)
+        content.addSubview(resetModifier)
 
         // MARK: 高级
-        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 12, width: cardW, height: 172)))
-        let advancedTitle = viewerLabel(L("高级"), frame: NSRect(x: labelX, y: 156, width: labelW, height: 20), alignment: .right)
+        content.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 12, width: cardW, height: 108)))
+        let advancedTitle = viewerLabel(L("高级"), frame: NSRect(x: labelX, y: 94, width: labelW, height: 20), alignment: .right)
         advancedTitle.font = titleFont
-        view.addSubview(advancedTitle)
+        content.addSubview(advancedTitle)
 
-        _ = switchButton(L("缩略图缓存"), x: controlX, y: 156, width: 110,
+        _ = switchButton(L("缩略图缓存"), x: rowLabelX, y: 94, width: 110,
                          action: #selector(toggleViewerThumbnailCache(_:)), on: settings.thumbnailCacheEnabled)
-        // 缓存统计放到「清除」那行，避免占用首行与置顶/多窗口开关重叠
-        let cacheStats = viewerLabel(ImageViewerSettings.cacheStatsText(), frame: NSRect(x: 206, y: 128, width: 140, height: 20))
+        let cacheStats = viewerLabel(ImageViewerSettings.cacheStatsText(), frame: NSRect(x: 206, y: 66, width: 140, height: 20))
         cacheStats.font = NSFont.systemFont(ofSize: 11)
         cacheStats.textColor = NSColor.secondaryLabelColor
         cacheStats.tag = 903
-        view.addSubview(cacheStats)
+        content.addSubview(cacheStats)
 
         let floating = NSButton(checkboxWithTitle: L("窗口置顶"), target: self, action: #selector(toggleViewerFloatingCheckbox(_:)))
-        floating.frame = NSRect(x: 240, y: 156, width: 120, height: 22)
+        floating.frame = NSRect(x: 236, y: 94, width: 120, height: 22)
         floating.state = settings.windowFloating ? .on : .off
         floating.toolTip = L("勾选后看图窗口浮在其它软件窗口之上")
-        view.addSubview(floating)
+        content.addSubview(floating)
 
         let multiWindow = NSButton(checkboxWithTitle: L("多窗口"), target: self, action: #selector(toggleViewerMultiWindowCheckbox(_:)))
-        multiWindow.frame = NSRect(x: 380, y: 156, width: 120, height: 22)
+        multiWindow.frame = NSRect(x: 366, y: 94, width: 110, height: 22)
         multiWindow.state = AppSettings.multiWindowViewer ? .on : .off
         multiWindow.toolTip = L("勾选后可同时打开最多 5 个看图窗口")
-        view.addSubview(multiWindow)
+        content.addSubview(multiWindow)
 
         let clearButton = NSButton(title: L("清除"), target: self, action: #selector(clearViewerCache(_:)))
-        clearButton.frame = NSRect(x: controlX, y: 124, width: 78, height: 26)
+        clearButton.frame = NSRect(x: rowLabelX, y: 62, width: 78, height: 26)
         clearButton.bezelStyle = .rounded
-        view.addSubview(clearButton)
-
-        view.addSubview(viewerLabel(L("图片显示单位"), frame: NSRect(x: labelX, y: 92, width: labelW, height: 20), alignment: .right))
-        let unitPixel = NSButton(title: L("像素"), target: self, action: #selector(changeViewerDisplayUnit(_:)))
-        unitPixel.frame = NSRect(x: controlX, y: 92, width: 60, height: 20)
-        unitPixel.setButtonType(.radio)
-        unitPixel.tag = 0
-        unitPixel.state = settings.displayUnit == 0 ? .on : .off
-        view.addSubview(unitPixel)
-        let unitPoint = NSButton(title: L("点"), target: self, action: #selector(changeViewerDisplayUnit(_:)))
-        unitPoint.frame = NSRect(x: 186, y: 92, width: 60, height: 20)
-        unitPoint.setButtonType(.radio)
-        unitPoint.tag = 1
-        unitPoint.state = settings.displayUnit == 1 ? .on : .off
-        view.addSubview(unitPoint)
-
-        view.addSubview(viewerLabel(L("图片缩放质量"), frame: NSRect(x: labelX, y: 60, width: labelW, height: 20), alignment: .right))
-        let quality = NSPopUpButton(frame: NSRect(x: controlX, y: 56, width: 230, height: 26), pullsDown: false)
-        quality.addItems(withTitles: [L("像素化（锐利）"), L("平滑"), L("高质量（平滑 + 优化）")])
-        quality.selectItem(at: min(max(settings.scalingQuality, 0), 2))
-        quality.target = self
-        quality.action = #selector(changeViewerScalingQuality(_:))
-        view.addSubview(quality)
-
-        view.addSubview(viewerLabel(L("处理 HDR 图片"), frame: NSRect(x: labelX, y: 28, width: labelW, height: 20), alignment: .right))
-        let hdr = NSPopUpButton(frame: NSRect(x: controlX, y: 24, width: 230, height: 26), pullsDown: false)
-        hdr.addItems(withTitles: [L("自动"), L("开启"), L("关闭")])
-        hdr.selectItem(at: min(max(settings.hdrMode, 0), 2))
-        hdr.target = self
-        hdr.action = #selector(changeViewerHDRMode(_:))
-        view.addSubview(hdr)
+        content.addSubview(clearButton)
 
         let cacheNote = viewerLabel(L("缓存仅保存在内存中，不会写入磁盘。"),
-                                   frame: NSRect(x: 118, y: 110, width: 300, height: 14))
+                                   frame: NSRect(x: rowLabelX, y: 46, width: 300, height: 14))
         cacheNote.font = NSFont.systemFont(ofSize: 10)
         cacheNote.textColor = NSColor.tertiaryLabelColor
-        view.addSubview(cacheNote)
+        content.addSubview(cacheNote)
 
-        item.view = view
+        item.view = content
         return item
     }
 
@@ -676,5 +680,29 @@ extension AppDelegate {
         var settings = ImageViewerSettings.current
         settings.hdrMode = sender.indexOfSelectedItem
         ImageViewerSettings.save(settings)
+    }
+
+    /// 把 XSpace 设为常见图片格式的默认打开方式。双击图片后由主程序转交内嵌看图助手。
+    @objc private func setAsDefaultImageViewer() {
+        let appURL = Bundle.main.bundleURL
+        let identifiers = [
+            "public.jpeg", "public.png", "public.heic", "public.heif", "public.tiff",
+            "com.compuserve.gif", "com.microsoft.bmp", "org.webmproject.webp",
+            "public.avif", "public.svg-image", "com.microsoft.ico", "public.jpeg-2000",
+            "public.camera-raw-image"
+        ]
+        var success = 0
+        for id in identifiers {
+            guard let type = UTType(id) else { continue }
+            NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: type)
+            success += 1
+        }
+        let alert = NSAlert()
+        alert.messageText = success > 0 ? L("已设置默认应用") : L("设置失败")
+        alert.informativeText = success > 0
+            ? L("已将 XSpace 设为 \(success) 种图片格式的默认打开方式。")
+            : L("系统拒绝了设置请求，你也可以在访达中右键图片 →「打开方式」手动选择 XSpace。")
+        alert.alertStyle = success > 0 ? .informational : .warning
+        alert.runModal()
     }
 }

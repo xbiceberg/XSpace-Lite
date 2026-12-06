@@ -758,7 +758,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     private func openArchiveFromFinder(_ url: URL) {
-        guard SevenZip.isArchive(url) else { return }
+        guard SevenZip.isArchive(url) else {
+            // XSpace 被设为默认看图软件时，Finder 双击图片会走到这里，交给内嵌看图助手。
+            if ImageViewer.isSupported(url) { ImageViewer.open([url]) }
+            return
+        }
         let now = Date()
         if let last = lastOpenedArchive, last.path == url.path,
            now.timeIntervalSince(last.at) < 3 { return }
@@ -1722,90 +1726,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     // MARK: - 7-ZIP 设置页
 
     private func sevenZipTabItem() -> NSTabViewItem {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 520))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 580))
         let titleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
-        // 集成状态卡片
-        view.addSubview(SettingCardView(frame: NSRect(x: 8, y: 386, width: 528, height: 114)))
-        let statusTitle = makeLabel("7-ZIP", frame: NSRect(x: 34, y: 472, width: 76, height: 20), alignment: .right)
+        // 集成状态卡片（与其它页统一：卡片 8 / 528，标签列 34 / 76，控件列 118）
+        view.addSubview(SettingCardView(frame: NSRect(x: 8, y: 400, width: 528, height: 156)))
+        let statusTitle = makeLabel("7-ZIP", frame: NSRect(x: 34, y: 508, width: 76, height: 20), alignment: .right)
         statusTitle.font = titleFont
         view.addSubview(statusTitle)
-        let versionText = makeLabel(L("已集成 7-Zip 25.01（arm64）"), frame: NSRect(x: 118, y: 472, width: 400, height: 20))
+        let versionText = makeLabel(L("已集成 7-Zip 25.01（arm64）"), frame: NSRect(x: 118, y: 508, width: 400, height: 20))
         versionText.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         view.addSubview(versionText)
         let desc1 = makeLabel(L("支持创建 7z / ZIP / TAR；可解压 RAR / RAR5 / ISO / CAB 等常见格式。"),
-                              frame: NSRect(x: 118, y: 448, width: 410, height: 20))
+                              frame: NSRect(x: 118, y: 480, width: 410, height: 20))
         desc1.font = NSFont.systemFont(ofSize: 11)
         desc1.textColor = .secondaryLabelColor
         view.addSubview(desc1)
         let desc2 = makeLabel(L("双击压缩包会用内置浏览窗口打开；右键菜单提供压缩与解压功能。"),
-                              frame: NSRect(x: 118, y: 426, width: 410, height: 20))
+                              frame: NSRect(x: 118, y: 454, width: 410, height: 20))
         desc2.font = NSFont.systemFont(ofSize: 11)
         desc2.textColor = .secondaryLabelColor
         view.addSubview(desc2)
         let note = makeLabel(L("注：RAR 为专有格式，开源版仅支持解压，不支持创建。"),
-                             frame: NSRect(x: 118, y: 402, width: 410, height: 20))
+                             frame: NSRect(x: 118, y: 428, width: 410, height: 20))
         note.font = NSFont.systemFont(ofSize: 10)
         note.textColor = .tertiaryLabelColor
         view.addSubview(note)
 
         // 默认压缩参数卡片
-        view.addSubview(SettingCardView(frame: NSRect(x: 8, y: 246, width: 528, height: 124)))
-        let defaultTitle = makeLabel(L("默认参数"), frame: NSRect(x: 34, y: 342, width: 76, height: 20), alignment: .right)
+        view.addSubview(SettingCardView(frame: NSRect(x: 8, y: 240, width: 528, height: 148)))
+        let defaultTitle = makeLabel(L("默认参数"), frame: NSRect(x: 34, y: 341, width: 76, height: 20), alignment: .right)
         defaultTitle.font = titleFont
         view.addSubview(defaultTitle)
 
-        view.addSubview(makeLabel(L("压缩格式"), frame: NSRect(x: 118, y: 342, width: 70, height: 20)))
-        let format = NSPopUpButton(frame: NSRect(x: 190, y: 339, width: 150, height: 24), pullsDown: false)
+        view.addSubview(makeLabel(L("压缩格式"), frame: NSRect(x: 118, y: 341, width: 70, height: 20)))
+        let format = NSPopUpButton(frame: NSRect(x: 190, y: 338, width: 150, height: 24), pullsDown: false)
         format.addItems(withTitles: [L("7z（推荐）"), "ZIP", "TAR"])
         format.selectItem(at: ["7z", "zip", "tar"].firstIndex(of: AppSettings.sevenZipFormat) ?? 0)
         format.action = #selector(changeSevenZipFormat(_:))
         format.target = self
         view.addSubview(format)
 
-        view.addSubview(makeLabel(L("压缩级别"), frame: NSRect(x: 118, y: 306, width: 70, height: 20)))
-        let level = NSPopUpButton(frame: NSRect(x: 190, y: 303, width: 150, height: 24), pullsDown: false)
+        view.addSubview(makeLabel(L("压缩级别"), frame: NSRect(x: 118, y: 303, width: 70, height: 20)))
+        let level = NSPopUpButton(frame: NSRect(x: 190, y: 300, width: 150, height: 24), pullsDown: false)
         level.addItems(withTitles: [L("0 - 存储"), L("1 - 最快"), L("3 - 快速"), L("5 - 标准"), L("7 - 最大"), L("9 - 极限")])
         level.selectItem(at: [0, 1, 3, 5, 7, 9].firstIndex(of: AppSettings.sevenZipLevel) ?? 3)
         level.action = #selector(changeSevenZipLevel(_:))
         level.target = self
         view.addSubview(level)
         let hint = makeLabel(L("用于「默认参数压缩」与压缩窗口的初始选择；RAR 需使用其他工具创建。"),
-                             frame: NSRect(x: 34, y: 264, width: 490, height: 20))
+                             frame: NSRect(x: 34, y: 267, width: 490, height: 20))
         hint.font = NSFont.systemFont(ofSize: 10)
         hint.textColor = .tertiaryLabelColor
         view.addSubview(hint)
 
         // 文件关联卡片
-        view.addSubview(SettingCardView(frame: NSRect(x: 8, y: 138, width: 528, height: 92)))
-        let assocTitle = makeLabel(L("文件关联"), frame: NSRect(x: 34, y: 202, width: 76, height: 20), alignment: .right)
+        view.addSubview(SettingCardView(frame: NSRect(x: 8, y: 114, width: 528, height: 114)))
+        let assocTitle = makeLabel(L("文件关联"), frame: NSRect(x: 34, y: 179, width: 76, height: 20), alignment: .right)
         assocTitle.font = titleFont
         view.addSubview(assocTitle)
         let assocDesc = makeLabel(L("将 XSpace 设为常见压缩格式的默认打开方式，双击即可浏览。"),
-                                  frame: NSRect(x: 118, y: 202, width: 400, height: 20))
+                                  frame: NSRect(x: 118, y: 179, width: 400, height: 20))
         assocDesc.font = NSFont.systemFont(ofSize: 11)
         assocDesc.textColor = .secondaryLabelColor
         view.addSubview(assocDesc)
         let setDefault = NSButton(title: L("设为默认压缩软件"), target: self, action: #selector(setAsDefaultArchiveApp))
-        setDefault.frame = NSRect(x: 118, y: 166, width: 160, height: 28)
+        setDefault.frame = NSRect(x: 118, y: 143, width: 160, height: 28)
         setDefault.bezelStyle = .rounded
         view.addSubview(setDefault)
 
         // 窗口行为卡片：7-Zip 窗口独立的多窗口开关
-        view.addSubview(SettingCardView(frame: NSRect(x: 8, y: 20, width: 528, height: 106)))
-        let windowTitle = makeLabel(L("窗口"), frame: NSRect(x: 34, y: 96, width: 76, height: 20), alignment: .right)
+        view.addSubview(SettingCardView(frame: NSRect(x: 8, y: 8, width: 528, height: 94)))
+        let windowTitle = makeLabel(L("窗口"), frame: NSRect(x: 34, y: 58, width: 76, height: 20), alignment: .right)
         windowTitle.font = titleFont
         view.addSubview(windowTitle)
         let archiveMultiWindow = NSButton(checkboxWithTitle: L("多窗口"), target: self, action: #selector(toggleArchiveMultiWindowCheckbox(_:)))
-        archiveMultiWindow.frame = NSRect(x: 118, y: 93, width: 220, height: 22)
+        archiveMultiWindow.frame = NSRect(x: 118, y: 58, width: 220, height: 22)
         archiveMultiWindow.state = AppSettings.multiWindowArchive ? .on : .off
         view.addSubview(archiveMultiWindow)
         let archiveFloating = NSButton(checkboxWithTitle: L("窗口置顶"), target: self, action: #selector(toggleArchiveFloatingCheckbox(_:)))
-        archiveFloating.frame = NSRect(x: 350, y: 93, width: 120, height: 22)
+        archiveFloating.frame = NSRect(x: 350, y: 58, width: 120, height: 22)
         archiveFloating.state = AppSettings.archiveWindowFloating ? .on : .off
         view.addSubview(archiveFloating)
         let archiveWindowHint = makeLabel(L("默认单窗口：新压缩包在原有窗口加载；勾选后可同时打开最多 5 个窗口。"),
-                                          frame: NSRect(x: 118, y: 64, width: 400, height: 20))
+                                          frame: NSRect(x: 118, y: 30, width: 400, height: 20))
         archiveWindowHint.font = NSFont.systemFont(ofSize: 10)
         archiveWindowHint.textColor = .tertiaryLabelColor
         view.addSubview(archiveWindowHint)

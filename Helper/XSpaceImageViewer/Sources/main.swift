@@ -3,6 +3,20 @@ import Combine
 import ImageIO
 import UniformTypeIdentifiers
 
+/// 仅排查用：XSPACE_DEBUG_LOG=1 时把关键路径写到临时日志，默认完全关闭。
+func helperDebugLog(_ text: String) {
+    guard ProcessInfo.processInfo.environment["XSPACE_DEBUG_LOG"] != nil else { return }
+    let line = "\(String(format: "%.3f", Date().timeIntervalSince1970)) [helper] \(text)\n"
+    let path = "/tmp/xspace-viewer-debug.log"
+    if let handle = FileHandle(forWritingAtPath: path) {
+        handle.seekToEndOfFile()
+        handle.write(Data(line.utf8))
+        handle.closeFile()
+    } else {
+        try? line.write(toFile: path, atomically: true, encoding: .utf8)
+    }
+}
+
 // MARK: - 与 XSpace 主程序共享的设置
 
 struct ViewerKeyShortcut: Codable, Equatable {
@@ -152,6 +166,10 @@ final class ImageCanvas: NSView {
     var centerOnNextResize = false
     private var panStart: NSPoint?
     private var panOrigin: NSPoint?
+    /// 标题栏隐藏后窗口不好拖：按住图片任意处拖动 = 移动整个窗口。
+    /// 放大后需要查看图片其它区域时，按住 Option 拖动仍可平移图片内容。
+    private var windowDragMouse: NSPoint?
+    private var windowDragOrigin: NSPoint?
     /// Only the newest selection may decode; rapid DEL presses would otherwise
     /// queue several full-size renders on two lanes and fall behind.
     private var renderOperation: Operation?
@@ -160,11 +178,15 @@ final class ImageCanvas: NSView {
         guard sourceSize.width > 0, sourceSize.height > 0,
               viewportSize.width > 0, viewportSize.height > 0 else { return 1 }
         let orientation = ViewerGeometry.displayedSize(for: sourceSize, rotation: browser?.quarterTurn ?? .zero) ?? sourceSize
-        return min(viewportSize.width / orientation.width, viewportSize.height / orientation.height)
+        let raw = min(viewportSize.width / orientation.width, viewportSize.height / orientation.height)
+        // 图片最大只显示到 100%（1 图片像素 = 1 点）。窗口比图片大时居中留白，
+        // 不再强行放大填满窗口：小图就应该是小图。
+        return min(1, raw)
     }
 
     func updateLayout() {
         guard let browser, let url = browser.selectedURL else {
+            helperDebugLog("updateLayout no selectedURL")
             displayedImage = nil
             sourceSize = .zero
             frame = NSRect(origin: .zero, size: viewportSize)
@@ -172,6 +194,7 @@ final class ImageCanvas: NSView {
             return
         }
         let generation = browser.selectionGeneration
+        helperDebugLog("updateLayout url=\(url.lastPathComponent) gen=\(generation)")
         let request = ImageRenderRequest(url: url, maxPixelSize: 3200, selectionGeneration: generation,
                                          pageIndex: browser.pdfPageIndex)
         renderOperation?.cancel()
@@ -187,13 +210,20 @@ final class ImageCanvas: NSView {
             Task { @MainActor [weak self] in
                 guard let self, let browser = self.browser,
                       browser.selectedURL == url, browser.selectionGeneration == generation,
-                      self.renderOperation === operation else { return }
+                      self.renderOperation === operation else {
+                    helperDebugLog("render stale dropped url=\(url.lastPathComponent) gen=\(generation)")
+                    return
+                }
+                helperDebugLog("render committed url=\(url.lastPathComponent) gen=\(generation)")
                 self.renderOperation = nil
                 self.displayedImage = image
                 self.sourceSize = image.map { ViewerGeometry.decodedSize(for: $0) ?? $0.size } ?? .zero
                 self.resizeToContent()
                 self.onImageSizeChanged?(self.sourceSize)
                 self.needsDisplay = true
+                // 窗口不在前台时 AppKit 会把重绘推迟到窗口可见/被点击之后，
+                // 表现为「新图已经解码好但画面还是旧的」。这里同步绘制一次。
+                self.displayIfNeeded()
             }
         }
         ImageDecodeQueue.renders.addOperation(operation)
@@ -266,24 +296,49 @@ final class ImageCanvas: NSView {
     override func mouseDown(with event: NSEvent) {
         panStart = convert(event.locationInWindow, from: nil)
         panOrigin = scrollView?.contentView.bounds.origin
+        // 用屏幕坐标记录窗口拖动起点：窗口移动后 locationInWindow 会跟着变，不能作为基准。
+        windowDragMouse = NSEvent.mouseLocation
+        windowDragOrigin = window?.frame.origin
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start = panStart, let origin = panOrigin, let bounds = scrollView?.contentView.bounds else { return }
-        let point = convert(event.locationInWindow, from: nil)
+        // Option + 拖动：放大后平移图片内容（原行为保留）
+        if event.modifierFlags.contains(.option) {
+            guard let start = panStart, let origin = panOrigin, let bounds = scrollView?.contentView.bounds else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            var next = origin
+            next.x -= point.x - start.x
+            next.y -= point.y - start.y
+            let maxX = max(0, frame.width - bounds.width)
+            let maxY = max(0, frame.height - bounds.height)
+            next.x = min(max(next.x, 0), maxX)
+            next.y = min(max(next.y, 0), maxY)
+            scrollView?.contentView.bounds.origin = next
+            return
+        }
+        // 默认：按住图片任意处拖动，移动看图窗口本身
+        guard let mouse = windowDragMouse, let origin = windowDragOrigin, let win = window else { return }
+        let current = NSEvent.mouseLocation
         var next = origin
-        next.x -= point.x - start.x
-        next.y -= point.y - start.y
-        let maxX = max(0, frame.width - bounds.width)
-        let maxY = max(0, frame.height - bounds.height)
-        next.x = min(max(next.x, 0), maxX)
-        next.y = min(max(next.y, 0), maxY)
-        scrollView?.contentView.bounds.origin = next
+        next.x += current.x - mouse.x
+        next.y += current.y - mouse.y
+        win.setFrameOrigin(next)
     }
 
     override func mouseUp(with event: NSEvent) {
         panStart = nil
         panOrigin = nil
+        windowDragMouse = nil
+        windowDragOrigin = nil
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        NSCursor.openHand.set()
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .openHand)
     }
 
     var scalingQuality: NSImageInterpolation = .high
@@ -457,6 +512,120 @@ final class ViewerToolbar: NSView {
 
 extension ImageCanvas {
     var fitScaleForDisplay: CGFloat { fitScale }
+}
+
+// MARK: - 窗口边缘缩放（画布铺满窗口时四周仍可拖拽调整大小）
+
+@MainActor
+final class WindowResizeHandle: NSView {
+    enum Edge: CaseIterable {
+        case left, right, top, bottom
+        case topLeft, topRight, bottomLeft, bottomRight
+
+        /// 角手柄同时改变宽和高；边手柄只改变一个方向。
+        var isCorner: Bool {
+            switch self {
+            case .topLeft, .topRight, .bottomLeft, .bottomRight: return true
+            default: return false
+            }
+        }
+
+        var movesLeft: Bool {
+            switch self {
+            case .left, .topLeft, .bottomLeft: return true
+            default: return false
+            }
+        }
+
+        var movesRight: Bool {
+            switch self {
+            case .right, .topRight, .bottomRight: return true
+            default: return false
+            }
+        }
+
+        var movesTop: Bool {
+            switch self {
+            case .top, .topLeft, .topRight: return true
+            default: return false
+            }
+        }
+
+        var movesBottom: Bool {
+            switch self {
+            case .bottom, .bottomLeft, .bottomRight: return true
+            default: return false
+            }
+        }
+    }
+
+    let edge: Edge
+    private weak var targetWindow: NSWindow?
+    private var startMouse: NSPoint = .zero
+    private var startFrame: NSRect = .zero
+    private let minimumFrameSize = NSSize(width: 480, height: 360)
+
+    init(edge: Edge) {
+        self.edge = edge
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private var cursor: NSCursor {
+        switch edge {
+        case .left, .right: return .resizeLeftRight
+        case .top, .bottom: return .resizeUpDown
+        // 系统没有公开的对角缩放光标，用横向光标提示这里可以拖动缩放。
+        case .topLeft, .topRight, .bottomLeft, .bottomRight: return .resizeLeftRight
+        }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: cursor)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        cursor.set()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        targetWindow = window
+        startMouse = NSEvent.mouseLocation
+        startFrame = window.frame
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window = targetWindow else { return }
+        let current = NSEvent.mouseLocation
+        let dx = current.x - startMouse.x
+        let dy = current.y - startMouse.y
+        var frame = startFrame
+
+        if edge.movesLeft {
+            let width = max(minimumFrameSize.width, startFrame.width - dx)
+            frame.origin.x = startFrame.maxX - width
+            frame.size.width = width
+        } else if edge.movesRight {
+            frame.size.width = max(minimumFrameSize.width, startFrame.width + dx)
+        }
+
+        if edge.movesBottom {
+            let height = max(minimumFrameSize.height, startFrame.height - dy)
+            frame.origin.y = startFrame.maxY - height
+            frame.size.height = height
+        } else if edge.movesTop {
+            frame.size.height = max(minimumFrameSize.height, startFrame.height + dy)
+        }
+
+        window.setFrame(frame, display: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        targetWindow = nil
+    }
 }
 
 // MARK: - 裁剪浮层
@@ -685,12 +854,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastWheelEvent = Date.distantPast
     /// 鼠标/触控板常把一次滚动拆成多个小 delta，单看某个事件会漏翻页。
     private var wheelAccumulatedDelta: CGFloat = 0
-    private var didApplyInitialWindowSize = false
     /// 进入 1:1 前的窗口位置，退出 1:1 时还原。
     private var savedFrameBeforeOneToOne: NSRect?
     private var oneToOneActive = false
     /// 修饰键+滚轮缩放：一次连续操作从 100% 开始，松开后下次重新从 100% 起。
     private var modifierZoomActive = false
+    /// objectWillChange 对任何 @Published 属性变化都会触发（files/isScanning/status/zoom…），
+    /// 若每次都 updateLayout 会反复 cancel 正在进行的解码：实测一次双击产生 176 次
+    /// updateLayout、104 次 render stale dropped。只有「选中文件/页码」真正变化时才需要重解码。
+    private var lastLayoutSignature: String?
+    /// 已经按图片尺寸适配过窗口的 URL；复用窗口打开新图时据此重新适配。
+    private var lastFittedURL: URL?
+    /// 阻止 App Nap：后台的看图窗口被降频后，双击打开的新图要等用户点击才刷新。
+    private var activityToken: NSObjectProtocol?
 
     /// 滚轮翻页节流：90% 固定为 0.2 秒，避免一次连续滚动翻太快。
     /// 0% = 0.80s，90% = 0.20s，100% = 0.12s。
@@ -704,6 +880,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        // 后台窗口也保持正常刷新节奏，避免 App Nap 把重绘推到用户点击之后。
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "XSpace 看图需要立即刷新窗口内容"
+        )
         // 看图助手在 Dock 中显示 LumaView 原生图标
         NSApp.applicationIconImage = NSImage(named: "LumaView")
         // 先装好通知监听再登记：主程序以登记为「助手就绪」信号，
@@ -716,7 +897,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         canvas.browser = browser
         canvas.wantsLayer = true
 
-        scrollView = NSScrollView(frame: NSRect(x: 0, y: 62, width: 960, height: 618))
+        // 左右各留 10pt、底部 62pt 给工具栏：图片区域不直接顶到窗口边缘，
+        // 窗口四周才有干净的拖拽区可以调整大小（画布不会吞掉鼠标事件）。
+        scrollView = NSScrollView(frame: NSRect(x: 10, y: 62, width: 940, height: 618))
         scrollView.documentView = canvas
         scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
@@ -731,9 +914,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         toolbar.onCrop = { [weak self] in self?.beginCrop() }
         toolbar.onToggleOneToOne = { [weak self] in self?.toggleOneToOne() }
         canvas.onImageSizeChanged = { [weak self] size in
-            guard let self, !self.didApplyInitialWindowSize else { return }
-            self.didApplyInitialWindowSize = true
-            self.fitWindowToScreen(imageSize: size)
+            guard let self, let url = self.browser.selectedURL else { return }
+            // 复用窗口打开新图时同样按新图尺寸重设窗口；同一张图的重复渲染不重复调整。
+            guard self.lastFittedURL != url else { return }
+            let isFirstImage = self.lastFittedURL == nil
+            self.lastFittedURL = url
+            // 换图后旧的 1:1 状态不再适用，避免下次点 1:1 跳回上一张图的窗口位置。
+            self.oneToOneActive = false
+            self.savedFrameBeforeOneToOne = nil
+            helperDebugLog("fitWindow url=\(url.lastPathComponent) size=\(size)")
+            self.fitWindowToScreen(imageSize: size, centersWindow: isFirstImage)
         }
         // 拖入图片/文件夹：加载第一张，其余作为当前文件夹的浏览项由浏览器处理
         canvas.onDropFiles = { [weak self] urls in
@@ -745,6 +935,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         container.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1).cgColor
         container.addSubview(scrollView)
         container.addSubview(toolbar)
+        installResizeHandles(in: container)
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullScreen],
@@ -800,10 +991,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// 加载拖入窗口的图片/文件夹（拖放与「打开」通知共用同一入口）
     @MainActor private func loadDropped(_ urls: [URL]) {
-        guard let first = urls.first(where: { ImageFile.canOpen($0) }) else { return }
-        browser.open(url: first)
-        window.makeKeyAndOrderFront(nil)
+        guard let first = urls.first(where: { ImageFile.canOpen($0) }) else {
+            helperDebugLog("loadDropped no canOpen url in \(urls.map(\.lastPathComponent))")
+            return
+        }
+        helperDebugLog("loadDropped open \(first.lastPathComponent), current=\(browser.selectedURL?.lastPathComponent ?? "nil")")
+        // 先把窗口带到最前再切换图片：助手在后台时窗口的重绘会被推迟，
+        // 用户会看到「双击后还是旧图，点一下窗口才显示新图」。
+        window.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        browser.open(url: first)
+        helperDebugLog("after open browser.selectedURL=\(browser.selectedURL?.lastPathComponent ?? "nil")")
+        // 不等待 Combine 的异步回调，立刻同步一次布局/渲染请求。
+        syncUI()
+        window.displayIfNeeded()
     }
 
     /// 主程序在单窗口模式（或多窗口达到 5 个上限）时，通过分布式通知
@@ -820,6 +1022,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                   let strings = info["urls"] as? [String] else { return }
             let urls = strings.compactMap { URL(string: $0) }
                 .filter { $0.isFileURL }
+            helperDebugLog("recv open notification targetPID=\(pid) urls=\(urls.map(\.lastPathComponent))")
             Task { @MainActor in self.loadDropped(urls) }
         })
         notificationObservers.append(center.addObserver(
@@ -863,6 +1066,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         ViewerInstanceRegistry.unregister(Int(ProcessInfo.processInfo.processIdentifier))
+        if let activityToken { ProcessInfo.processInfo.endActivity(activityToken) }
+        activityToken = nil
         notificationObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
         notificationObservers.removeAll()
         if settings.clearCacheOnQuit { ImageMemoryCache.shared.clearAll() }
@@ -971,15 +1176,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.title = browser.windowTitle
         canvas.viewportSize = scrollView.contentView.bounds.size
         canvas.resizeToContent()
-        canvas.updateLayout()
+        // 只有「当前文件 / 页码 / 重新打开同文件」变化时才重建渲染任务。
+        // 缩放、旋转、扫描进度、状态文案等变化只需 resize + refresh，不必重新解码，
+        // 否则大量 updateLayout 互相 cancel，复用窗口加载新图时会卡在旧图或空白。
+        let signature = "\(browser.selectedURL?.absoluteString ?? "")#\(browser.pdfPageIndex)#\(browser.selectionGeneration)"
+        if signature != lastLayoutSignature {
+            lastLayoutSignature = signature
+            canvas.updateLayout()
+        } else {
+            // 旋转等只改方向、不改文件/页码的场景仍要重绘（draw 读取 quarterTurn），
+            // 这里只重绘已解码图像，不重新解码，成本极低。
+            canvas.needsDisplay = true
+        }
         toolbar.refresh()
     }
 
     func windowDidResize(_ notification: Notification) {
         canvas.viewportSize = scrollView.contentView.bounds.size
         canvas.resizeToContent()
+        canvas.needsDisplay = true
         toolbar.centerInContainer()
         toolbar.refresh()
+        helperDebugLog("windowDidResize viewport=\(canvas.viewportSize) fit=\(canvas.fitScaleForDisplay) zoom=\(browser.zoom)")
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
@@ -988,14 +1206,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         canvas.resizeToContent()
     }
 
-    /// 1:1 与初始适配缩放之间切换；进入 1:1 时把窗口放到可用区域的最大尺寸。
+    /// 1:1 与适配缩放之间切换；进入 1:1 时窗口按图片原始像素（100%）调整，受屏幕限制。
     @objc private func toggleOneToOne() {
         guard let canvas else { return }
         modifierZoomActive = false
         let target = oneToOneZoom(for: canvas)
         let alreadyAtActualSize = abs(browser.zoom - target) < 0.02
 
-        if alreadyAtActualSize {
+        if alreadyAtActualSize, oneToOneActive {
             browser.zoom = 1
             oneToOneActive = false
             if let saved = savedFrameBeforeOneToOne {
@@ -1006,9 +1224,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if savedFrameBeforeOneToOne == nil {
                 savedFrameBeforeOneToOne = window.frame
             }
-            if let screen = window.screen {
-                window.setFrame(screen.visibleFrame, display: true)
-            }
+            // 窗口按图片 100% 尺寸调整：图片本身不放大，窗口也只在需要时变大。
+            fitWindowToScreen(imageSize: canvas.sourceSize)
             window.contentView?.layoutSubtreeIfNeeded()
             canvas.viewportSize = scrollView.contentView.bounds.size
             canvas.resizeToContent()
@@ -1029,30 +1246,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return fit > 0 ? min(12, max(0.15, 1 / fit)) : 1
     }
 
-    /// 按图片比例和屏幕可用高度自动确定窗口大小，并居中显示。
-    private func fitWindowToScreen(imageSize: CGSize) {
+    /// 在内容视图四周装 8pt 宽的缩放感应条：图片画布铺满窗口后，
+    /// 系统自带的边缘热区太窄、容易被滚动视图吞掉，这里提供明确的拖拽区域。
+    private func installResizeHandles(in container: NSView) {
+        let thickness: CGFloat = 8
+        let cornerSize: CGFloat = 16
+        let width = container.bounds.width
+        let height = container.bounds.height
+        for edge in WindowResizeHandle.Edge.allCases {
+            let handle = WindowResizeHandle(edge: edge)
+            switch edge {
+            case .left:
+                handle.frame = NSRect(x: 0, y: 0, width: thickness, height: height)
+                handle.autoresizingMask = [.height, .maxXMargin]
+            case .right:
+                handle.frame = NSRect(x: width - thickness, y: 0, width: thickness, height: height)
+                handle.autoresizingMask = [.height, .minXMargin]
+            case .bottom:
+                handle.frame = NSRect(x: 0, y: 0, width: width, height: thickness)
+                handle.autoresizingMask = [.width, .maxYMargin]
+            case .top:
+                handle.frame = NSRect(x: 0, y: height - thickness, width: width, height: thickness)
+                handle.autoresizingMask = [.width, .minYMargin]
+            case .topLeft:
+                handle.frame = NSRect(x: 0, y: height - cornerSize, width: cornerSize, height: cornerSize)
+                handle.autoresizingMask = [.minYMargin, .maxXMargin]
+            case .topRight:
+                handle.frame = NSRect(x: width - cornerSize, y: height - cornerSize, width: cornerSize, height: cornerSize)
+                handle.autoresizingMask = [.minYMargin, .minXMargin]
+            case .bottomLeft:
+                handle.frame = NSRect(x: 0, y: 0, width: cornerSize, height: cornerSize)
+                handle.autoresizingMask = [.maxYMargin, .maxXMargin]
+            case .bottomRight:
+                handle.frame = NSRect(x: width - cornerSize, y: 0, width: cornerSize, height: cornerSize)
+                handle.autoresizingMask = [.maxYMargin, .minXMargin]
+            }
+            // 后添加的角手柄盖在同一条边的手柄之上，保证斜角拖动同时改变宽高。
+            container.addSubview(handle, positioned: .above, relativeTo: nil)
+        }
+    }
+
+    /// 打开图片后按「图片 100% 显示」所需的尺寸设置窗口：
+    /// 图片像素不再被放大超过原始大小，小图就是小窗口；只受屏幕可用区域限制。
+    private func fitWindowToScreen(imageSize: CGSize, centersWindow: Bool = false) {
         guard let screen = window.screen, imageSize.width > 0, imageSize.height > 0 else { return }
         let visible = screen.visibleFrame
-        let aspect = imageSize.width / imageSize.height
-        let maxHeight = visible.height * 0.90
-        let maxWidth = visible.width * 0.86
-
-        var height = maxHeight
-        var width = height * aspect
-        if width > maxWidth {
-            width = maxWidth
-            height = width / aspect
+        // scrollView 左右各留 10pt、底部 62pt 工具栏区域（见 scrollView 初始化）。
+        let horizontalPadding: CGFloat = 20
+        let toolbarArea: CGFloat = 62
+        var contentWidth = imageSize.width + horizontalPadding
+        var contentHeight = imageSize.height + toolbarArea
+        let limitWidth = visible.width * 0.92
+        let limitHeight = visible.height * 0.92
+        if contentWidth > limitWidth || contentHeight > limitHeight {
+            let scale = min(limitWidth / contentWidth, limitHeight / contentHeight)
+            contentWidth *= scale
+            contentHeight *= scale
         }
-        width = min(max(width, 480), visible.width - 40)
-        height = min(max(height, 360), visible.height - 40)
+        // 窗口自身有最小尺寸（480×360），更小的图片按最小窗口显示，图片仍保持 100%。
+        window.setContentSize(NSSize(width: max(contentWidth, 452), height: max(contentHeight, 332)))
+        let frame = window.frame
+        if centersWindow {
+            window.setFrameOrigin(NSPoint(x: visible.midX - frame.width / 2,
+                                          y: visible.midY - frame.height / 2))
+        } else {
+            // 换图只调整大小，保留用户已经拖好的窗口位置（仅限制在屏幕内）。
+            var origin = frame.origin
+            origin.x = min(max(origin.x, visible.minX), visible.maxX - frame.width)
+            origin.y = min(max(origin.y, visible.minY), visible.maxY - frame.height)
+            window.setFrameOrigin(origin)
+        }
 
-        let frame = NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2,
-                           width: width, height: height)
-        window.setFrame(frame, display: true)
+        window.contentView?.layoutSubtreeIfNeeded()
         canvas.viewportSize = scrollView.contentView.bounds.size
         canvas.resizeToContent()
+        canvas.needsDisplay = true
+        window.displayIfNeeded()
         toolbar.centerInContainer()
         toolbar.refresh()
+        helperDebugLog("finalWindow frame=\(window.frame) viewport=\(scrollView.contentView.bounds.size) fit=\(canvas.fitScaleForDisplay)")
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
