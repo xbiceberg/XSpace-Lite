@@ -1622,6 +1622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
             使用的第三方项目代码 / 参考：
             · 7-Zip / LZMA SDK — Igor Pavlov（LGPL-2.1+）
+            · LumaView v1.3.6 — 内置看图助手的解码与浏览内核（MIT）
             """
         )
     }
