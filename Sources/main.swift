@@ -1191,7 +1191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(withTitle: L("截图"), action: #selector(takeScreenshot), keyEquivalent: "").target = self
         menu.addItem(withTitle: L("偏好设置…"), action: #selector(showPreferences), keyEquivalent: ",").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: L("彻底退出 XSpace"), action: #selector(reallyQuit), keyEquivalent: "").target = self
+        menu.addItem(withTitle: L("彻底退出 XSpace-Lite"), action: #selector(reallyQuit), keyEquivalent: "").target = self
         item.menu = menu
         statusItem = item
     }
@@ -1295,7 +1295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             backing: .buffered,
             defer: false
         )
-        window.title = "XSpace"
+        window.title = Self.displayName
         window.appearance = NSAppearance(named: .darkAqua)
         window.titlebarAppearsTransparent = false
         window.isRestorable = false
@@ -1360,15 +1360,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func appMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(withTitle: L("关于 XSpace"), action: #selector(showAbout), keyEquivalent: "").target = self
+        menu.addItem(withTitle: L("关于 XSpace-Lite"), action: #selector(showAbout), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: L("偏好设置…"), action: #selector(showPreferences), keyEquivalent: ",").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: L("隐藏 XSpace"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h").target = NSApp
+        menu.addItem(withTitle: L("隐藏 XSpace-Lite"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h").target = NSApp
         menu.addItem(withTitle: L("隐藏其他"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h").target = NSApp
         menu.addItem(.separator())
         menu.addItem(withTitle: L("关闭到后台（截图仍可用）"), action: #selector(hideToBackground), keyEquivalent: "").target = self
-        menu.addItem(withTitle: L("彻底退出 XSpace"), action: #selector(reallyQuit), keyEquivalent: "").target = self
+        menu.addItem(withTitle: L("彻底退出 XSpace-Lite"), action: #selector(reallyQuit), keyEquivalent: "").target = self
         return menu
     }
 
@@ -1480,7 +1480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func helpMenu() -> NSMenu {
         let menu = NSMenu(title: L("帮助"))
         add(L("使用说明"), #selector(showHelp), "", to: menu)
-        add(L("关于 XSpace"), #selector(showAbout), "", to: menu)
+        add(L("关于 XSpace-Lite"), #selector(showAbout), "", to: menu)
         return menu
     }
 
@@ -1595,6 +1595,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         currentController().activePane.navigate(to: url)
     }
 
+    /// 界面中显示的产品名。App 文件、Bundle 标识与仓库仍沿用 XSpace
+    static let displayName = "XSpace-Lite"
+
     /// 版本号（Info.plist 的 CFBundleShortVersionString）
     static var appVersion: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
@@ -1604,10 +1607,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc func showAbout() {
         Dialog.alert(
-            title: "XSpace",
+            title: Self.displayName,
             message: """
             一个 Mac 上轻量级别的多窗口文件管理器。
-            集成了截图与 7-ZIP 功能。
+            支持 1~4 个窗格、快速访问、NAS 挂载与内置看图。
+            集成了区域截图与 7-Zip 压缩 / 解压功能。
             版本 \(Self.appVersion)
 
             使用的第三方项目代码 / 参考：
@@ -2144,7 +2148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         reset.bezelStyle = .rounded
         view.addSubview(reset)
 
-        let version = makeLabel("XSpace \(Self.appVersion)", frame: NSRect(x: 340, y: 31, width: rightEdge - 340, height: 16),
+        let version = makeLabel("\(Self.displayName) \(Self.appVersion)", frame: NSRect(x: 340, y: 31, width: rightEdge - 340, height: 16),
                                 alignment: .right)
         version.font = NSFont.systemFont(ofSize: 10)
         version.textColor = .tertiaryLabelColor

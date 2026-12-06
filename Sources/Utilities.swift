@@ -215,6 +215,8 @@ final class ScreenshotEditorView: NSView {
     var onSelectionDone: (() -> Void)?
     var onCancel: (() -> Void)?
     var onChange: (() -> Void)?
+    /// 选区位置/大小变化时回调，让工具栏实时跟随截图框
+    var onSelectionChanged: (() -> Void)?
     /// 选区完成后按回车：等同点击工具栏的绿色「勾」
     var onConfirm: (() -> Void)?
 
@@ -338,6 +340,7 @@ final class ScreenshotEditorView: NSView {
         switch mode {
         case .selecting:
             selectionRect = Self.normalized(from: selectionStart, to: point)
+            onSelectionChanged?()
         case .editing:
             if let index = selectedAnnotationIndex,
                annotations.indices.contains(index),
@@ -378,6 +381,7 @@ final class ScreenshotEditorView: NSView {
                                                  limits: bounds)
                 handle.cursor.set()
                 needsDisplay = true
+                onSelectionChanged?()
                 return
             }
             guard var item = draft else { return }
@@ -1030,6 +1034,7 @@ final class ScreenshotEditorController: NSObject {
         view.onSelectionDone = { [weak self] in self?.showToolbar() }
         view.onCancel = { [weak self] in self?.close() }
         view.onChange = { [weak self] in self?.updateToolbar() }
+        view.onSelectionChanged = { [weak self] in self?.positionToolbarRelativeToSelection() }
         view.onConfirm = { [weak self] in self?.copyAndClose() }
 
         buildToolbar()
@@ -1220,36 +1225,38 @@ final class ScreenshotEditorController: NSObject {
                                width: x, height: height)
     }
 
-    /// 工具栏宽度会随字号控件出现/隐藏而变化，重排后保持居中
+    /// 工具栏宽度会随字号控件出现/隐藏而变化，重排后按选区重新定位
     private func layoutToolbarKeepingCenter() {
-        let midX = toolbar.frame.midX
         layoutToolbar()
-        guard let container = toolbar.superview, !toolbar.isHidden else { return }
+        positionToolbarRelativeToSelection()
+    }
+
+    /// 工具栏贴着选区下沿；只有下方放不下（选区贴近屏幕底部）时才翻到选区上方
+    private func positionToolbarRelativeToSelection() {
+        guard let editor, let window, !toolbar.isHidden, toolbar.superview === editor else { return }
+        let bounds = window.contentView?.bounds ?? editor.bounds
+        let selection = editor.selectionRect
+        guard !selection.isEmpty else { return }
+
+        let gap: CGFloat = 12
         let margin: CGFloat = 10
-        let x = max(margin, min(midX - toolbar.frame.width / 2,
-                                container.bounds.width - toolbar.frame.width - margin))
-        toolbar.frame.origin.x = x
+        let size = toolbar.frame.size
+        var x = selection.midX - size.width / 2
+        var y = selection.minY - size.height - gap
+        if y < margin {
+            y = min(bounds.height - size.height - margin, selection.maxY + gap)
+        }
+        x = max(margin, min(x, bounds.width - size.width - margin))
+        y = max(margin, min(y, bounds.height - size.height - margin))
+        toolbar.frame.origin = NSPoint(x: x, y: y)
     }
 
     private func showToolbar() {
         guard let editor, let window else { return }
-        let bounds = window.contentView?.bounds ?? editor.bounds
-        let selection = editor.selectionRect
-        let gap: CGFloat = 12
-        let margin: CGFloat = 10
-
-        // 默认贴在选区正下方，方便顺手点；下方放不下时翻到选区上方
-        var x = selection.midX - toolbar.frame.width / 2
-        var y = selection.minY - toolbar.frame.height - gap
-        if y < margin {
-            y = min(bounds.height - toolbar.frame.height - margin, selection.maxY + gap)
-        }
-        x = max(margin, min(x, bounds.width - toolbar.frame.width - margin))
-        toolbar.frame.origin = NSPoint(x: x, y: y)
-        toolbar.isHidden = false
         if toolbar.superview !== editor {
             editor.addSubview(toolbar)
         }
+        toolbar.isHidden = false
         editor.commitPendingText()
         window.makeFirstResponder(editor)
         updateToolbar()
@@ -1285,6 +1292,7 @@ final class ScreenshotEditorController: NSObject {
         }
 
         actionButtons.first?.isEnabled = editor.hasAnnotations
+        positionToolbarRelativeToSelection()
     }
 
     // MARK: - 工具与颜色

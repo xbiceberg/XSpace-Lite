@@ -490,7 +490,7 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
     }
 
     private func windowTitle() -> String {
-        "XSpace — \(activePane.currentURL.lastPathComponent)"
+        "\(AppDelegate.displayName) — \(activePane.currentURL.lastPathComponent)"
     }
 
     private func updatePaneBorders() {

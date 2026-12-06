@@ -3,7 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 
-VERSION="${1:-1.5.7}"
+VERSION="${1:-1.6.1}"
 TAG="lite-${VERSION}"
 APP="build/XSpace.app"
 DMG="dist/XSpace-Lite-${VERSION}-macos-arm64.dmg"

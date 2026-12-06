@@ -19,6 +19,8 @@ private enum SidebarMetrics {
     static let capacityTrackHeight: CGFloat = 14
     /// 所有容量行都预留一个推出按钮的位置，保证两根条左端对齐
     static let ejectReserve: CGFloat = 14
+    /// 总容量超过该值的外接磁盘不在行内显示推出按钮（与侧边栏显示的 G 同为十进制）
+    static let inlineEjectMaxCapacity: Int64 = 130_000_000_000
 }
 
 private final class SidebarCellView: NSTableCellView {
@@ -163,6 +165,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let isQuickAccess: Bool
         let isBookmark: Bool
         let canEject: Bool
+        /// 是否在行内显示「推出」按钮。大容量移动硬盘与 NAS 只在右键菜单里提供推出
+        let showsEjectButton: Bool
         /// 卷容量条上显示的文字（可用或已用）；非卷项为 nil
         let capacityText: String?
         /// 容量文字的完整说明（含“剩余可用 / 已使用”）
@@ -172,19 +176,23 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         static func header(_ title: String) -> Entry {
             Entry(title: title, url: nil, icon: nil, isHeader: true, isAction: false,
                   action: nil, isQuickAccess: false, isBookmark: false, canEject: false,
+                  showsEjectButton: false,
                   capacityText: nil, capacityToolTip: nil, capacityUsed: 0)
         }
         static func item(_ title: String, _ url: URL, _ icon: NSImage?,
                          quickAccess: Bool = false, bookmark: Bool = false, ejectable: Bool = false,
+                         ejectIcon: Bool? = nil,
                          capacityText: String? = nil, capacityToolTip: String? = nil,
                          capacityUsed: CGFloat = 0) -> Entry {
             Entry(title: title, url: url, icon: icon, isHeader: false, isAction: false,
                   action: nil, isQuickAccess: quickAccess, isBookmark: bookmark, canEject: ejectable,
+                  showsEjectButton: ejectIcon ?? ejectable,
                   capacityText: capacityText, capacityToolTip: capacityToolTip, capacityUsed: capacityUsed)
         }
         static func action(_ title: String, _ icon: NSImage?, _ action: SidebarAction) -> Entry {
             Entry(title: title, url: nil, icon: icon, isHeader: false, isAction: true,
                   action: action, isQuickAccess: false, isBookmark: false, canEject: false,
+                  showsEjectButton: false,
                   capacityText: nil, capacityToolTip: nil, capacityUsed: 0)
         }
     }
@@ -193,7 +201,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let scrollView = NSScrollView()
     /// 侧边栏背景上的壁纸切片：与整窗壁纸同一坐标系，被侧栏边界裁切
     private let bleedView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "XSpace")
+    private let titleLabel = NSTextField(labelWithString: AppDelegate.displayName)
     private var entries: [Entry] = []
 
     override func loadView() {
@@ -277,8 +285,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         tableView.headerView = nil
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.target = self
-        tableView.action = #selector(clickRow)
+        tableView.allowsMultipleSelection = false
         // 文件列表里的项目可以直接拖到「快速访问」「位置」下的目录项
         tableView.registerForDraggedTypes([.fileURL])
         scrollView.documentView = tableView
@@ -344,6 +351,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             if volume.standardizedFileURL.path.hasPrefix(nasMountRoot + "/") { continue }
             let name = volume.lastPathComponent.isEmpty ? L("磁盘") : volume.lastPathComponent
             let ejectable = isEjectable(volume)
+            // 大容量移动硬盘不在行内显示推出按钮，仍可从右键菜单推出
+            let ejectIcon = ejectable && showsInlineEjectButton(volume)
             let capacity = volumeCapacity(volume)
             let showUsed = AppSettings.sidebarCapacityMode == .used
             let capacityText = capacity.map { showUsed ? $0.usedText : $0.availableText }
@@ -351,7 +360,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 showUsed ? L("已使用 \($0)") : L("剩余可用 \($0)")
             }
             list.append(.item(name, volume, Symbol.image(ejectable ? "externaldrive" : "internaldrive"),
-                              ejectable: ejectable,
+                              ejectable: ejectable, ejectIcon: ejectIcon,
                               capacityText: capacityText, capacityToolTip: capacityToolTip,
                               capacityUsed: capacity?.used ?? 0))
         }
@@ -365,7 +374,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             guard manager.isMounted(nas) else { continue }
             let url = URL(fileURLWithPath: path)
             // SMB 挂载点读不到本地文件系统容量，不显示容量条以免误导为 0 G
-            list.append(.item(nas.displayName, url, Symbol.image("externaldrive"), ejectable: true))
+            // NAS 不显示行内推出按钮，推出入口放在右键菜单
+            list.append(.item(nas.displayName, url, Symbol.image("externaldrive"),
+                              ejectable: true, ejectIcon: false))
         }
         list.append(.item(L("废纸篓"), home.appendingPathComponent(".Trash"), Symbol.image("trash")))
         entries = list
@@ -384,6 +395,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
         let used = CGFloat(max(0, min(1, 1 - Double(available) / Double(total))))
         return (text(available), text(Int64(total) - available), used)
+    }
+
+    /// 行内推出按钮：容量 ≤ 130 G 的外接卷才显示。
+    /// 读不到总容量时按小容量处理（保持原有行为）。
+    private func showsInlineEjectButton(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey]),
+              let total = values.volumeTotalCapacity, total > 0 else { return true }
+        return Int64(total) <= SidebarMetrics.inlineEjectMaxCapacity
     }
 
     /// 内置启动盘不显示推出；其它挂载卷（安装第三方软件的 DMG、外接磁盘等）显示推出按钮
@@ -412,7 +431,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             cell.identifier = identifier
             return cell
         }()
-        cell.configure(image: entry.icon, title: entry.title, header: entry.isHeader, eject: entry.canEject,
+        cell.configure(image: entry.icon, title: entry.title, header: entry.isHeader,
+                       eject: entry.showsEjectButton,
                        capacityText: entry.capacityText, capacityToolTip: entry.capacityToolTip,
                        capacityUsed: entry.capacityUsed)
         cell.onEject = { [weak self] in
@@ -503,7 +523,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         return menu.items.isEmpty ? nil : menu
     }
 
-    @objc private func clickRow() {
+    /// 用选中变化而不是鼠标抬起时的 action 来触发跳转：
+    /// 快速连续点击不同目录时，第二次点击也会立刻生效，不会卡在上一行。
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard notification.object as? NSTableView === tableView else { return }
         let row = tableView.selectedRow
         guard row >= 0, row < entries.count else { return }
         let entry = entries[row]
