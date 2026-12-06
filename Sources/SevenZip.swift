@@ -149,8 +149,47 @@ enum SevenZip {
         }
     }
 
-    static func compress(_ urls: [URL], to archive: URL, options: CompressOptions) -> RunResult {
+    /// 压缩任务句柄：可在后台线程运行，UI 线程调用 cancel() 终止 7zz。
+    final class CompressTask {
+        private let lock = NSLock()
+        private var _cancelled = false
+        private var process: Process?
+
+        var isCancelled: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return _cancelled
+        }
+
+        func attach(_ process: Process) {
+            lock.lock()
+            self.process = process
+            let cancelled = _cancelled
+            lock.unlock()
+            if cancelled, process.isRunning { process.terminate() }
+        }
+
+        func cancel() {
+            lock.lock()
+            _cancelled = true
+            let running = process
+            lock.unlock()
+            if let running, running.isRunning { running.terminate() }
+        }
+    }
+
+    /// 压缩（可带进度与取消）。
+    /// 7zz 用 `-bsp1` 把百分比进度写到 stdout，这里边读边回调；
+    /// 调用方应在后台线程执行，回调也发生在该线程。
+    /// - Parameters:
+    ///   - progress: 0...1 的进度
+    ///   - task: 传入后可用 cancel() 终止
+    static func compress(_ urls: [URL], to archive: URL, options: CompressOptions,
+                         task: CompressTask? = nil,
+                         progress: ((Double) -> Void)? = nil) -> RunResult {
         guard !urls.isEmpty else { return RunResult(stdout: "", stderr: L("没有要压缩的文件"), code: -1) }
+        guard let tool = toolURL, FileManager.default.isExecutableFile(atPath: tool.path) else {
+            return RunResult(stdout: "", stderr: L("找不到 7zz 工具"), code: -1)
+        }
         var args: [String] = ["a", "-t\(options.format)", "-y", "-mx=\(options.level)"]
         // ZIP 格式不支持自定义字典参数
         if options.format == "7z", options.dictionaryMB > 0 {
@@ -158,19 +197,98 @@ enum SevenZip {
         }
         if options.volumeMB > 0 { args.append("-v\(options.volumeMB)m") }
         if !options.password.isEmpty { args.append("-p\(options.password)") }
+        // 进度写 stdout，关闭常规输出，避免进度和文件清单混在一起。
+        if progress != nil { args.append(contentsOf: ["-bsp1", "-bso0"]) }
         args.append(archive.path)
         args.append(contentsOf: urls.map(\.path))
-        let result = run(args)
-        if result.ok && options.deleteSource {
+
+        let process = Process()
+        process.executableURL = tool
+        process.arguments = args
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        task?.attach(process)
+        do {
+            try process.run()
+        } catch {
+            return RunResult(stdout: "", stderr: error.localizedDescription, code: -1)
+        }
+
+        // stderr 在后台收集，避免管道写满导致 7zz 阻塞。
+        let errLock = NSLock()
+        var errData = Data()
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { return }
+            errLock.lock(); errData.append(chunk); errLock.unlock()
+        }
+
+        var outText = ""
+        let outHandle = outPipe.fileHandleForReading
+        while true {
+            let chunk = outHandle.availableData
+            if chunk.isEmpty { break }
+            guard let text = String(data: chunk, encoding: .utf8) else { continue }
+            outText += text
+            if outText.count > 2000 { outText = String(outText.suffix(2000)) }
+            if let progress {
+                // 进度行形如 "\r 37% 12 + file"，取最后一次出现的百分比。
+                if let percent = lastPercent(in: outText) {
+                    progress(min(1, max(0, percent / 100)))
+                }
+            }
+        }
+        process.waitUntilExit()
+        errPipe.fileHandleForReading.readabilityHandler = nil
+        errLock.lock(); let finalErr = errData; errLock.unlock()
+
+        let result = RunResult(
+            stdout: outText,
+            stderr: String(data: finalErr, encoding: .utf8) ?? "",
+            code: process.terminationStatus
+        )
+        if result.ok, progress != nil { progress?(1) }
+        if result.ok && options.deleteSource && (task?.isCancelled != true) {
             for url in urls { try? FileManager.default.removeItem(at: url) }
         }
         return result
     }
 
+    private static func lastPercent(in text: String) -> Double? {
+        var percent: Double?
+        var digits = ""
+        for ch in text {
+            if ch.isNumber {
+                digits.append(ch)
+            } else {
+                if ch == "%", let value = Double(digits) { percent = value }
+                digits.removeAll(keepingCapacity: true)
+            }
+        }
+        return percent
+    }
+
     /// 默认参数压缩：在当前浏览目录生成 `当前目录名.<ext>`
-    static func defaultArchiveURL(in directory: URL, ext: String = "7z") -> URL {
-        let base = directory.lastPathComponent.isEmpty ? "Archive" : directory.lastPathComponent
+    static func defaultArchiveURL(in directory: URL, ext: String = "7z", baseName: String? = nil) -> URL {
+        var base = baseName ?? directory.lastPathComponent
+        if base.isEmpty { base = "Archive" }
         return uniqueURL(for: directory.appendingPathComponent("\(base).\(ext)"))
+    }
+
+    /// 多个对象去掉「全是同一后缀」时的冗余命名，供压缩对话框默认文件名使用
+    static func suggestedBaseName(for urls: [URL], in directory: URL) -> String {
+        guard urls.count == 1, let single = urls.first else {
+            let name = directory.lastPathComponent
+            return name.isEmpty ? "Archive" : name
+        }
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: single.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            return single.lastPathComponent
+        }
+        let base = single.deletingPathExtension().lastPathComponent
+        return base.isEmpty ? single.lastPathComponent : base
     }
 
     private static func uniqueURL(for url: URL) -> URL {

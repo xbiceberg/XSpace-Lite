@@ -514,6 +514,86 @@ extension ImageCanvas {
     var fitScaleForDisplay: CGFloat { fitScale }
 }
 
+// MARK: - 自绘标题条与无边框窗口
+//
+// 用无边框窗口的原因：带标题栏的窗口，内容视图会被透明标题栏压住 32pt，
+// 标题栏属于窗口而不是内容视图，左上/右上两个角永远被红黄绿按钮和拖动区吃掉，
+// 斜角缩放没法做。改成无边框后四个角都在内容视图里，角手柄才能真正响应。
+
+@MainActor
+final class ViewerWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+/// 顶部自绘标题条：左侧红黄绿三个圆点，其余区域按住可拖动窗口。
+@MainActor
+final class ViewerTitleBar: NSView {
+    static let height: CGFloat = 34
+
+    private var closeButton: NSButton!
+    private var minimizeButton: NSButton!
+    private var zoomButton: NSButton!
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        closeButton = makeDot(color: NSColor(srgbRed: 1.00, green: 0.37, blue: 0.34, alpha: 1), action: #selector(closeTapped))
+        minimizeButton = makeDot(color: NSColor(srgbRed: 1.00, green: 0.74, blue: 0.18, alpha: 1), action: #selector(minimizeTapped))
+        zoomButton = makeDot(color: NSColor(srgbRed: 0.16, green: 0.78, blue: 0.25, alpha: 1), action: #selector(zoomTapped))
+        addSubview(closeButton)
+        addSubview(minimizeButton)
+        addSubview(zoomButton)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func makeDot(color: NSColor, action: Selector) -> NSButton {
+        let button = NSButton(frame: NSRect(x: 0, y: 11, width: 12, height: 12))
+        button.isBordered = false
+        button.title = ""
+        button.target = self
+        button.action = action
+        button.wantsLayer = true
+        button.layer?.backgroundColor = color.cgColor
+        button.layer?.cornerRadius = 6
+        return button
+    }
+
+    override func layout() {
+        super.layout()
+        let y = (bounds.height - 12) / 2
+        closeButton.frame = NSRect(x: 16, y: y, width: 12, height: 12)
+        minimizeButton.frame = NSRect(x: 36, y: y, width: 12, height: 12)
+        zoomButton.frame = NSRect(x: 56, y: y, width: 12, height: 12)
+    }
+
+    @objc private func closeTapped() { window?.performClose(nil) }
+    @objc private func minimizeTapped() { window?.miniaturize(nil) }
+    @objc private func zoomTapped() { window?.zoom(nil) }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            window?.zoom(nil)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window else { return }
+        var frame = window.frame
+        frame.origin.x += event.deltaX
+        frame.origin.y -= event.deltaY
+        window.setFrameOrigin(frame.origin)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .arrow)
+    }
+}
+
 // MARK: - 窗口边缘缩放（画布铺满窗口时四周仍可拖拽调整大小）
 
 @MainActor
@@ -561,7 +641,6 @@ final class WindowResizeHandle: NSView {
 
     let edge: Edge
     private weak var targetWindow: NSWindow?
-    private var startMouse: NSPoint = .zero
     private var startFrame: NSRect = .zero
     private let minimumFrameSize = NSSize(width: 480, height: 360)
 
@@ -569,7 +648,6 @@ final class WindowResizeHandle: NSView {
         self.edge = edge
         super.init(frame: .zero)
     }
-
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private var cursor: NSCursor {
@@ -593,36 +671,39 @@ final class WindowResizeHandle: NSView {
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
         targetWindow = window
-        startMouse = NSEvent.mouseLocation
         startFrame = window.frame
     }
 
+    /// 用每个拖拽事件的增量调整窗口，而不是记录鼠标绝对坐标：
+    /// 窗口在被拖拽过程中自身会移动/缩放，绝对坐标算法容易被上一次的 setFrame 干扰。
     override func mouseDragged(with event: NSEvent) {
         guard let window = targetWindow else { return }
-        let current = NSEvent.mouseLocation
-        let dx = current.x - startMouse.x
-        let dy = current.y - startMouse.y
-        var frame = startFrame
+        let dx = event.deltaX
+        let dy = -event.deltaY        // AppKit 里向上为正，NSEvent.deltaY 向下为正
+        guard dx != 0 || dy != 0 else { return }
+
+        let minSize = window.minSize.width > 0 && window.minSize.height > 0
+            ? window.minSize : minimumFrameSize
+        var frame = window.frame
 
         if edge.movesLeft {
-            let width = max(minimumFrameSize.width, startFrame.width - dx)
-            frame.origin.x = startFrame.maxX - width
+            let width = max(minSize.width, frame.width - dx)
+            frame.origin.x += frame.width - width
             frame.size.width = width
         } else if edge.movesRight {
-            frame.size.width = max(minimumFrameSize.width, startFrame.width + dx)
+            frame.size.width = max(minSize.width, frame.width + dx)
         }
 
         if edge.movesBottom {
-            let height = max(minimumFrameSize.height, startFrame.height - dy)
-            frame.origin.y = startFrame.maxY - height
+            let height = max(minSize.height, frame.height - dy)
+            frame.origin.y += frame.height - height
             frame.size.height = height
         } else if edge.movesTop {
-            frame.size.height = max(minimumFrameSize.height, startFrame.height + dy)
+            frame.size.height = max(minSize.height, frame.height + dy)
         }
 
         window.setFrame(frame, display: true)
     }
-
     override func mouseUp(with event: NSEvent) {
         targetWindow = nil
     }
@@ -843,6 +924,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var scrollView: NSScrollView!
     private var canvas: ImageCanvas!
     private var toolbar: ViewerToolbar!
+    private var resizeHandles: [WindowResizeHandle] = []
+    private var titleBar: ViewerTitleBar!
     private var browser = ImageBrowserStore()
     private var settings = ViewerSettings.load()
     private var cancellables = Set<AnyCancellable>()
@@ -899,12 +982,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         // 左右各留 10pt、底部 62pt 给工具栏：图片区域不直接顶到窗口边缘，
         // 窗口四周才有干净的拖拽区可以调整大小（画布不会吞掉鼠标事件）。
-        scrollView = NSScrollView(frame: NSRect(x: 10, y: 62, width: 940, height: 618))
+        // 具体 frame 由 layoutContent() 按窗口尺寸和透明标题栏高度计算。
+        scrollView = NSScrollView(frame: NSRect(x: 10, y: 62, width: 940, height: 590))
         scrollView.documentView = canvas
         scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
         canvas.scrollView = scrollView
-        scrollView.autoresizingMask = [.width, .height]
+        scrollView.autoresizingMask = []
         scrollView.drawsBackground = false
 
         toolbar = ViewerToolbar(frame: NSRect(x: 0, y: 14, width: 430, height: 40))
@@ -935,20 +1019,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         container.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1).cgColor
         container.addSubview(scrollView)
         container.addSubview(toolbar)
+        titleBar = ViewerTitleBar()
+        titleBar.frame = NSRect(x: 0, y: 680 - ViewerTitleBar.height, width: 960, height: ViewerTitleBar.height)
+        titleBar.autoresizingMask = [.width, .minYMargin]
+        container.addSubview(titleBar)
+        // 角手柄最后加入，盖在标题条之上：斜角拖拽优先于「拖动窗口」。
         installResizeHandles(in: container)
 
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullScreen],
-                          backing: .buffered, defer: false)
+        window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
+                              styleMask: [.borderless, .resizable],
+                              backing: .buffered, defer: false)
         window.title = "XSpace 看图"
         // 看图窗口默认浮在其它软件窗口之上，可在设置中关闭
         window.level = settings.windowFloating ? .floating : .normal
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .darkAqua)
+        window.hasShadow = true
+        window.isMovableByWindowBackground = false
         window.delegate = self
         window.contentView = container
         window.minSize = NSSize(width: 480, height: 360)
+        container.layer?.cornerRadius = 10
+        container.layer?.cornerCurve = .continuous
+        container.layer?.masksToBounds = true
+        layoutContent()
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -987,6 +1080,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         applyAdvancedSettings()
         syncUI()
+
     }
 
     /// 加载拖入窗口的图片/文件夹（拖放与「打开」通知共用同一入口）
@@ -1192,6 +1286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
+        layoutContent()
         canvas.viewportSize = scrollView.contentView.bounds.size
         canvas.resizeToContent()
         canvas.needsDisplay = true
@@ -1246,43 +1341,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return fit > 0 ? min(12, max(0.15, 1 / fit)) : 1
     }
 
-    /// 在内容视图四周装 8pt 宽的缩放感应条：图片画布铺满窗口后，
-    /// 系统自带的边缘热区太窄、容易被滚动视图吞掉，这里提供明确的拖拽区域。
+    /// 在内容视图四周装缩放感应条：图片画布铺满窗口后，系统自带的边缘热区
+    /// 被内容视图盖住，这里提供明确的拖拽区域。
+    /// 顶部一排放到标题栏下方——内容视图延伸到了透明标题栏底下，
+    /// 贴在最上面的手柄会被标题栏的拖动区吃掉，导致左上/右上一类「斜角」拖不动。
     private func installResizeHandles(in container: NSView) {
-        let thickness: CGFloat = 8
-        let cornerSize: CGFloat = 16
-        let width = container.bounds.width
-        let height = container.bounds.height
+        guard resizeHandles.isEmpty else { return }
         for edge in WindowResizeHandle.Edge.allCases {
             let handle = WindowResizeHandle(edge: edge)
-            switch edge {
+            container.addSubview(handle, positioned: .above, relativeTo: nil)
+            resizeHandles.append(handle)
+        }
+        layoutResizeHandles()
+    }
+
+    /// 图片区与工具栏的显式布局：顶部让开透明标题栏，底部留出工具栏。
+    private func layoutContent() {
+        guard let container = window?.contentView else { return }
+        let bounds = container.bounds
+        let inset = ViewerTitleBar.height
+        titleBar?.frame = NSRect(x: 0, y: max(0, bounds.height - inset), width: bounds.width, height: inset)
+        scrollView.frame = NSRect(x: 10, y: 62,
+                                  width: max(0, bounds.width - 20),
+                                  height: max(0, bounds.height - 62 - inset))
+        layoutResizeHandles()
+    }
+
+    /// 按当前窗口尺寸重新摆放感应条；每次窗口尺寸变化都要调用一次。
+    private func layoutResizeHandles() {
+        guard let container = window?.contentView, !resizeHandles.isEmpty else { return }
+        let bounds = container.bounds
+        let width = bounds.width
+        let height = bounds.height
+        let thickness: CGFloat = 10
+        let top = height - min(ViewerTitleBar.height, height / 4)
+        let corner: CGFloat = 20
+
+        for handle in resizeHandles {
+            switch handle.edge {
             case .left:
-                handle.frame = NSRect(x: 0, y: 0, width: thickness, height: height)
-                handle.autoresizingMask = [.height, .maxXMargin]
+                handle.frame = NSRect(x: 0, y: 0, width: thickness, height: max(0, top))
             case .right:
-                handle.frame = NSRect(x: width - thickness, y: 0, width: thickness, height: height)
-                handle.autoresizingMask = [.height, .minXMargin]
+                handle.frame = NSRect(x: width - thickness, y: 0, width: thickness, height: max(0, top))
+            case .top:
+                handle.frame = NSRect(x: 0, y: max(0, top - thickness), width: width, height: thickness)
             case .bottom:
                 handle.frame = NSRect(x: 0, y: 0, width: width, height: thickness)
-                handle.autoresizingMask = [.width, .maxYMargin]
-            case .top:
-                handle.frame = NSRect(x: 0, y: height - thickness, width: width, height: thickness)
-                handle.autoresizingMask = [.width, .minYMargin]
             case .topLeft:
-                handle.frame = NSRect(x: 0, y: height - cornerSize, width: cornerSize, height: cornerSize)
-                handle.autoresizingMask = [.minYMargin, .maxXMargin]
+                handle.frame = NSRect(x: 0, y: max(0, top - corner), width: corner, height: corner)
             case .topRight:
-                handle.frame = NSRect(x: width - cornerSize, y: height - cornerSize, width: cornerSize, height: cornerSize)
-                handle.autoresizingMask = [.minYMargin, .minXMargin]
+                handle.frame = NSRect(x: max(0, width - corner), y: max(0, top - corner), width: corner, height: corner)
             case .bottomLeft:
-                handle.frame = NSRect(x: 0, y: 0, width: cornerSize, height: cornerSize)
-                handle.autoresizingMask = [.maxYMargin, .maxXMargin]
+                handle.frame = NSRect(x: 0, y: 0, width: corner, height: corner)
             case .bottomRight:
-                handle.frame = NSRect(x: width - cornerSize, y: 0, width: cornerSize, height: cornerSize)
-                handle.autoresizingMask = [.maxYMargin, .minXMargin]
+                handle.frame = NSRect(x: max(0, width - corner), y: 0, width: corner, height: corner)
             }
-            // 后添加的角手柄盖在同一条边的手柄之上，保证斜角拖动同时改变宽高。
-            container.addSubview(handle, positioned: .above, relativeTo: nil)
         }
     }
 
@@ -1293,7 +1406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let visible = screen.visibleFrame
         // scrollView 左右各留 10pt、底部 62pt 工具栏区域（见 scrollView 初始化）。
         let horizontalPadding: CGFloat = 20
-        let toolbarArea: CGFloat = 62
+        let toolbarArea: CGFloat = 62 + ViewerTitleBar.height
         var contentWidth = imageSize.width + horizontalPadding
         var contentHeight = imageSize.height + toolbarArea
         let limitWidth = visible.width * 0.92

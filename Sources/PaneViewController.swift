@@ -2684,7 +2684,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         } else {
             // 普通文件/文件夹：压缩相关操作
             addSub(L("添加到压缩文件…"), #selector(zipAddToArchive(_:)), urls, icon: SevenZipIcon.add)
-            addSub(L("添加到 \"\(currentURL.lastPathComponent)\""),
+            addSub(L("添加到 \"\(SevenZip.suggestedBaseName(for: urls, in: currentURL))\""),
                    #selector(zipQuickAdd(_:)), urls, icon: SevenZipIcon.add)
         }
         item.submenu = sub
@@ -2698,15 +2698,13 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     @objc private func zipAddToArchive(_ sender: NSMenuItem) {
         let urls = zipURLs(from: sender)
         guard !urls.isEmpty else { return }
-        let panel = SevenZipCompressPanel(directory: currentURL, defaultBaseName: currentURL.lastPathComponent)
+        // 单个文件用文件自己的名字，多个对象才退回当前文件夹名。
+        let baseName = SevenZip.suggestedBaseName(for: urls, in: currentURL)
+        let panel = SevenZipCompressPanel(directory: currentURL, defaultBaseName: baseName)
         panel.onConfirm = { [weak self] archive, options in
-            guard let self else { return }
-            let result = SevenZip.compress(urls, to: archive, options: options)
-            if result.ok {
-                self.statusLabel.stringValue = L("已创建压缩包：\(archive.lastPathComponent)")
-                self.refresh()
-            } else {
-                Dialog.alert(title: L("压缩失败"), message: result.stderr, window: self.view.window)
+            // 对话框刚结束模态循环，压缩要等它退出后再开始，否则进度窗口被模态压住。
+            DispatchQueue.main.async {
+                self?.compressWithProgress(urls, to: archive, options: options)
             }
         }
         panel.run()
@@ -2718,13 +2716,39 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         var options = SevenZip.CompressOptions()
         options.format = AppSettings.sevenZipFormat
         options.level = AppSettings.sevenZipLevel
-        let archive = SevenZip.defaultArchiveURL(in: currentURL, ext: options.fileExtension)
-        let result = SevenZip.compress(urls, to: archive, options: options)
-        if result.ok {
-            statusLabel.stringValue = L("已创建压缩包：\(archive.lastPathComponent)")
-            refresh()
-        } else {
-            Dialog.alert(title: L("压缩失败"), message: result.stderr, window: view.window)
+        let baseName = SevenZip.suggestedBaseName(for: urls, in: currentURL)
+        let archive = SevenZip.defaultArchiveURL(in: currentURL, ext: options.fileExtension, baseName: baseName)
+        compressWithProgress(urls, to: archive, options: options)
+    }
+
+    /// 后台执行压缩并显示进度窗口：7zz 的百分比进度、取消、失败后清理半成品。
+    private func compressWithProgress(_ urls: [URL], to archive: URL, options: SevenZip.CompressOptions) {
+        let controller = ArchiveProgressWindowController(subject: archive.lastPathComponent, itemCount: urls.count)
+        let task = SevenZip.CompressTask()
+        controller.setCancelHandler { task.cancel() }
+        controller.show()
+
+        let totalItems = urls.count
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = SevenZip.compress(urls, to: archive, options: options, task: task) { fraction in
+                controller.update(fraction: fraction)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if result.ok, !task.isCancelled {
+                    controller.finish(success: true, message: L("共 \(totalItems) 个项目"))
+                    self.statusLabel.stringValue = L("已创建压缩包：\(archive.lastPathComponent)")
+                    self.refresh()
+                } else if task.isCancelled {
+                    try? FileManager.default.removeItem(at: archive)
+                    controller.finish(success: false)
+                    self.statusLabel.stringValue = L("已取消压缩")
+                } else {
+                    try? FileManager.default.removeItem(at: archive)
+                    controller.finish(success: false)
+                    Dialog.alert(title: L("压缩失败"), message: result.stderr, window: self.view.window)
+                }
+            }
         }
     }
 
