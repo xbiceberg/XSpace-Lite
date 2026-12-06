@@ -1,0 +1,1022 @@
+import AppKit
+import Combine
+import ImageIO
+import UniformTypeIdentifiers
+
+// MARK: - 与 XSpace 主程序共享的设置
+
+struct ViewerKeyShortcut: Codable, Equatable {
+    var keyCode: UInt16
+    var modifiers: UInt
+    var keyTitle: String
+
+    func matches(_ event: NSEvent) -> Bool {
+        let mask: NSEvent.ModifierFlags = [.command, .option, .shift, .control]
+        return event.keyCode == keyCode
+            && event.modifierFlags.intersection(mask).rawValue == (modifiers & mask.rawValue)
+    }
+}
+
+struct ViewerSettings: Codable, Equatable {
+    var deleteShortcut: ViewerKeyShortcut
+    var previousShortcut: ViewerKeyShortcut
+    var nextShortcut: ViewerKeyShortcut
+    var wheelPaging: Bool
+    var wheelReversed: Bool
+    var middleClickFullscreen: Bool
+    var wheelSensitivity: Double = 0.90
+    /// 按住该修饰键滚动滚轮时缩放图片，默认 Command。
+    var wheelZoomModifier: UInt = NSEvent.ModifierFlags.command.rawValue
+    // 高级设置
+    var thumbnailCacheEnabled: Bool = true
+    var clearCacheOnQuit: Bool = false
+    var displayUnit: Int = 0            // 0 = 像素, 1 = 点
+    var scalingQuality: Int = 0         // 0 = 像素化（锐利）, 1 = 平滑, 2 = 高质量
+    var hdrMode: Int = 0                // 0 = 自动, 1 = 开启, 2 = 关闭
+    var cacheClearToken: Int = 0        // 设置页点击「清除」时递增
+
+    enum CodingKeys: String, CodingKey {
+        case deleteShortcut, previousShortcut, nextShortcut
+        case wheelPaging, wheelReversed, middleClickFullscreen, wheelSensitivity, wheelZoomModifier
+        case thumbnailCacheEnabled, clearCacheOnQuit, displayUnit, scalingQuality, hdrMode, cacheClearToken
+    }
+
+    init(deleteShortcut: ViewerKeyShortcut,
+         previousShortcut: ViewerKeyShortcut,
+         nextShortcut: ViewerKeyShortcut,
+         wheelPaging: Bool,
+         wheelReversed: Bool,
+         middleClickFullscreen: Bool,
+         wheelSensitivity: Double = 0.90,
+         wheelZoomModifier: UInt = NSEvent.ModifierFlags.command.rawValue,
+         thumbnailCacheEnabled: Bool = true,
+         clearCacheOnQuit: Bool = false,
+         displayUnit: Int = 0,
+         scalingQuality: Int = 0,
+         hdrMode: Int = 0,
+         cacheClearToken: Int = 0) {
+        self.deleteShortcut = deleteShortcut
+        self.previousShortcut = previousShortcut
+        self.nextShortcut = nextShortcut
+        self.wheelPaging = wheelPaging
+        self.wheelReversed = wheelReversed
+        self.middleClickFullscreen = middleClickFullscreen
+        self.wheelSensitivity = wheelSensitivity
+        self.wheelZoomModifier = wheelZoomModifier
+        self.thumbnailCacheEnabled = thumbnailCacheEnabled
+        self.clearCacheOnQuit = clearCacheOnQuit
+        self.displayUnit = displayUnit
+        self.scalingQuality = scalingQuality
+        self.hdrMode = hdrMode
+        self.cacheClearToken = cacheClearToken
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deleteShortcut = try c.decode(ViewerKeyShortcut.self, forKey: .deleteShortcut)
+        previousShortcut = try c.decode(ViewerKeyShortcut.self, forKey: .previousShortcut)
+        nextShortcut = try c.decode(ViewerKeyShortcut.self, forKey: .nextShortcut)
+        wheelPaging = try c.decode(Bool.self, forKey: .wheelPaging)
+        wheelReversed = try c.decode(Bool.self, forKey: .wheelReversed)
+        middleClickFullscreen = try c.decode(Bool.self, forKey: .middleClickFullscreen)
+        wheelSensitivity = try c.decodeIfPresent(Double.self, forKey: .wheelSensitivity) ?? 0.90
+        wheelZoomModifier = try c.decodeIfPresent(UInt.self, forKey: .wheelZoomModifier) ?? NSEvent.ModifierFlags.command.rawValue
+        thumbnailCacheEnabled = try c.decodeIfPresent(Bool.self, forKey: .thumbnailCacheEnabled) ?? true
+        clearCacheOnQuit = try c.decodeIfPresent(Bool.self, forKey: .clearCacheOnQuit) ?? false
+        displayUnit = try c.decodeIfPresent(Int.self, forKey: .displayUnit) ?? 0
+        scalingQuality = try c.decodeIfPresent(Int.self, forKey: .scalingQuality) ?? 0
+        hdrMode = try c.decodeIfPresent(Int.self, forKey: .hdrMode) ?? 0
+        cacheClearToken = try c.decodeIfPresent(Int.self, forKey: .cacheClearToken) ?? 0
+    }
+
+    static let defaults = ViewerSettings(
+        deleteShortcut: ViewerKeyShortcut(keyCode: 51, modifiers: 0, keyTitle: "⌫"),
+        previousShortcut: ViewerKeyShortcut(keyCode: 123, modifiers: 0, keyTitle: "←"),
+        nextShortcut: ViewerKeyShortcut(keyCode: 124, modifiers: 0, keyTitle: "→"),
+        wheelPaging: true,
+        wheelReversed: false,
+        middleClickFullscreen: true
+    )
+
+    static var settingsURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("XSpace", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("imageViewerSettings.json")
+    }
+
+    static func load() -> ViewerSettings {
+        guard let data = try? Data(contentsOf: settingsURL),
+              let decoded = try? JSONDecoder().decode(ViewerSettings.self, from: data) else {
+            return .defaults
+        }
+        return decoded
+    }
+}
+
+// MARK: - ImageBrowserStore 所需的最小本地化适配
+
+struct L10n {
+    func text(_ key: String, _ arguments: CVarArg...) -> String {
+        switch key {
+        case "pdf.pagePosition":
+            return String(format: "%@/%@", arguments: arguments)
+        case "status.indexingFolder": return "正在索引文件夹…"
+        case "canvas.noPreview": return "无法预览此图片"
+        case "dialog.openImage.action": return "打开"
+        case "preview.passwordRequired": return "此文件需要密码"
+        case "preview.fileTooLarge": return "文件过大，无法预览"
+        case "preview.unreadable": return "文件无法读取"
+        case "preview.cannotDecode": return "无法解码此图片"
+        case "unsupportedFormat": return "不支持的格式"
+        default: return key
+        }
+    }
+}
+
+// MARK: - AppKit 画布（复用 LumaView 的解码与浏览状态）
+
+@MainActor
+final class ImageCanvas: NSView {
+    weak var browser: ImageBrowserStore?
+    var displayedImage: NSImage?
+    var sourceSize: CGSize = .zero
+    var viewportSize: CGSize = .zero
+    weak var scrollView: NSScrollView?
+    var onImageSizeChanged: ((CGSize) -> Void)?
+    /// 进入 1:1 / 全屏后，下一次布局把图片放到可视区域正中。
+    var centerOnNextResize = false
+    private var panStart: NSPoint?
+    private var panOrigin: NSPoint?
+    /// Only the newest selection may decode; rapid DEL presses would otherwise
+    /// queue several full-size renders on two lanes and fall behind.
+    private var renderOperation: Operation?
+
+    private var fitScale: CGFloat {
+        guard sourceSize.width > 0, sourceSize.height > 0,
+              viewportSize.width > 0, viewportSize.height > 0 else { return 1 }
+        let orientation = ViewerGeometry.displayedSize(for: sourceSize, rotation: browser?.quarterTurn ?? .zero) ?? sourceSize
+        return min(viewportSize.width / orientation.width, viewportSize.height / orientation.height)
+    }
+
+    func updateLayout() {
+        guard let browser, let url = browser.selectedURL else {
+            displayedImage = nil
+            sourceSize = .zero
+            frame = NSRect(origin: .zero, size: viewportSize)
+            needsDisplay = true
+            return
+        }
+        let generation = browser.selectionGeneration
+        let request = ImageRenderRequest(url: url, maxPixelSize: 3200, selectionGeneration: generation,
+                                         pageIndex: browser.pdfPageIndex)
+        renderOperation?.cancel()
+        let operation = BlockOperation()
+        operation.qualityOfService = .userInitiated
+        renderOperation = operation
+        operation.addExecutionBlock { [weak operation, weak self] in
+            guard let operation, !operation.isCancelled else { return }
+            let image = ImageDecoder.renderedImage(
+                for: request,
+                isCancelled: { operation.isCancelled }
+            )
+            Task { @MainActor [weak self] in
+                guard let self, let browser = self.browser,
+                      browser.selectedURL == url, browser.selectionGeneration == generation,
+                      self.renderOperation === operation else { return }
+                self.renderOperation = nil
+                self.displayedImage = image
+                self.sourceSize = image.map { ViewerGeometry.decodedSize(for: $0) ?? $0.size } ?? .zero
+                self.resizeToContent()
+                self.onImageSizeChanged?(self.sourceSize)
+                self.needsDisplay = true
+            }
+        }
+        ImageDecodeQueue.renders.addOperation(operation)
+    }
+
+    func resizeToContent() {
+        guard let browser, sourceSize.width > 0 else {
+            frame = NSRect(origin: .zero, size: viewportSize)
+            return
+        }
+        let orientation = ViewerGeometry.displayedSize(for: sourceSize, rotation: browser.quarterTurn) ?? sourceSize
+        let scale = fitScale * browser.zoom
+        let size = CGSize(width: max(viewportSize.width, orientation.width * scale),
+                          height: max(viewportSize.height, orientation.height * scale))
+        frame = NSRect(origin: .zero, size: size)
+
+        // A newly selected image must never inherit the previous image's scroll
+        // offset. Centre (or clamp) the viewport after every content-size change.
+        let bounds = scrollView?.contentView.bounds ?? NSRect(origin: .zero, size: viewportSize)
+        let maxX = max(0, size.width - viewportSize.width)
+        let maxY = max(0, size.height - viewportSize.height)
+        var origin = bounds.origin
+        if centerOnNextResize {
+            origin.x = maxX / 2
+            origin.y = maxY / 2
+            centerOnNextResize = false
+        } else {
+            origin.x = min(max(origin.x, 0), maxX)
+            origin.y = min(max(origin.y, 0), maxY)
+        }
+        if origin != bounds.origin { scrollView?.contentView.bounds.origin = origin }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        panStart = convert(event.locationInWindow, from: nil)
+        panOrigin = scrollView?.contentView.bounds.origin
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = panStart, let origin = panOrigin, let bounds = scrollView?.contentView.bounds else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        var next = origin
+        next.x -= point.x - start.x
+        next.y -= point.y - start.y
+        let maxX = max(0, frame.width - bounds.width)
+        let maxY = max(0, frame.height - bounds.height)
+        next.x = min(max(next.x, 0), maxX)
+        next.y = min(max(next.y, 0), maxY)
+        scrollView?.contentView.bounds.origin = next
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        panStart = nil
+        panOrigin = nil
+    }
+
+    var scalingQuality: NSImageInterpolation = .high
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        NSColor.windowBackgroundColor.setFill()
+        bounds.fill()
+        guard let image = displayedImage, sourceSize.width > 0 else { return }
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        NSGraphicsContext.current?.imageInterpolation = scalingQuality
+
+        context.saveGState()
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        context.translateBy(x: center.x, y: center.y)
+        let angle = CGFloat(browser?.quarterTurn.degrees ?? 0) * .pi / 180
+        context.rotate(by: angle)
+        let scale = fitScale * (browser?.zoom ?? 1)
+        context.scaleBy(x: scale, y: scale)
+        image.draw(in: NSRect(x: -sourceSize.width / 2, y: -sourceSize.height / 2,
+                              width: sourceSize.width, height: sourceSize.height))
+        context.restoreGState()
+    }
+}
+
+// MARK: - 底部工具栏（居中胶囊）
+
+private func symbolButton(_ symbol: String, tooltip: String, target: AnyObject?, action: Selector) -> NSButton {
+    let button = NSButton(frame: NSRect(x: 0, y: 0, width: 30, height: 28))
+    button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
+    button.image?.size = NSSize(width: 17, height: 17)
+    button.imagePosition = .imageOnly
+    button.bezelStyle = .rounded
+    button.isBordered = false
+    button.contentTintColor = .labelColor
+    button.target = target
+    button.action = action
+    button.toolTip = tooltip
+    return button
+}
+
+@MainActor
+final class ViewerToolbar: NSView {
+    weak var browser: ImageBrowserStore?
+    weak var canvas: ImageCanvas?
+    var onCrop: (() -> Void)?
+    var onToggleOneToOne: (() -> Void)?
+
+    private let zoomOut = symbolButton("minus.magnifyingglass", tooltip: "缩小", target: nil, action: #selector(zoomOutAction))
+    private let zoomIn = symbolButton("plus.magnifyingglass", tooltip: "放大", target: nil, action: #selector(zoomInAction))
+    private let fit = symbolButton("aspectratio", tooltip: "1:1 显示 / 适配窗口", target: nil, action: #selector(fitAction))
+    private let previous = symbolButton("chevron.left", tooltip: "上一张", target: nil, action: #selector(previousAction))
+    private let next = symbolButton("chevron.right", tooltip: "下一张", target: nil, action: #selector(nextAction))
+    private let rotateLeft = symbolButton("rotate.left", tooltip: "向左旋转", target: nil, action: #selector(rotateLeftAction))
+    private let rotateRight = symbolButton("rotate.right", tooltip: "向右旋转", target: nil, action: #selector(rotateRightAction))
+    private let crop = symbolButton("crop", tooltip: "裁剪图片", target: nil, action: #selector(cropAction))
+    private let separator1 = NSView()
+    private let separator2 = NSView()
+    private let separator3 = NSView()
+    private let percentLabel = NSTextField(labelWithString: "—")
+    private let positionLabel = NSTextField(labelWithString: "0/0")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 0.88).cgColor
+        layer?.cornerRadius = 16
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.45
+        layer?.shadowRadius = 14
+        layer?.shadowOffset = CGSize(width: 0, height: -3)
+
+        fit.image = nil
+        fit.title = "1:1"
+        fit.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        fit.contentTintColor = .labelColor
+        fit.toolTip = "1:1 显示"
+
+        for button in [zoomOut, zoomIn, fit, previous, next, rotateLeft, rotateRight, crop] {
+            button.target = self
+            addSubview(button)
+        }
+        for separator in [separator1, separator2, separator3] {
+            separator.wantsLayer = true
+            separator.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
+            addSubview(separator)
+        }
+        for label in [percentLabel, positionLabel] {
+            label.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            label.textColor = .labelColor
+            label.alignment = .center
+            label.isSelectable = false
+            addSubview(label)
+        }
+        layoutToolbar()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        layoutToolbar()
+        centerInContainer()
+    }
+
+    fileprivate func centerInContainer() {
+        guard let parent = superview else { return }
+        let x = (parent.bounds.width - bounds.width) / 2
+        if abs(frame.origin.x - x) > 0.5 { frame.origin.x = x }
+    }
+
+    private func layoutToolbar() {
+        let h = bounds.height
+        var x: CGFloat = 11
+        func place(_ view: NSView, _ w: CGFloat, _ hgt: CGFloat = 28) {
+            view.frame = NSRect(x: x, y: (h - hgt) / 2, width: w, height: hgt)
+            x += w
+        }
+        func gap(_ w: CGFloat = 6) { x += w }
+
+        place(zoomOut, 30); gap(2)
+        place(percentLabel, 48, 20); gap(2)
+        place(zoomIn, 30); gap(2)
+        place(fit, 36); gap(6)
+        place(separator1, 1, 16); gap(6)
+        place(previous, 30); gap(2)
+        place(positionLabel, 48, 20); gap(2)
+        place(next, 30); gap(6)
+        place(separator2, 1, 16); gap(6)
+        place(rotateLeft, 30); gap(2)
+        place(rotateRight, 30); gap(6)
+        place(separator3, 1, 16); gap(6)
+        place(crop, 30)
+
+        let width = x + 11
+        if abs(bounds.width - width) > 0.5 { frame.size.width = width }
+    }
+
+    func refresh() {
+        guard let browser, let canvas else { return }
+        let percent = canvas.sourceSize.width > 0
+            ? Int((canvas.fitScaleForDisplay * browser.zoom * 100).rounded())
+            : nil
+        percentLabel.stringValue = percent.map { "\($0)%" } ?? "—"
+        positionLabel.stringValue = browser.positionText.replacingOccurrences(of: " ", with: "")
+        zoomOut.isEnabled = browser.zoom > 0.16
+        zoomIn.isEnabled = browser.zoom < 11.9
+        previous.isEnabled = browser.hasPrevious
+        next.isEnabled = browser.hasNext
+        crop.isEnabled = browser.selectedURL != nil && !browser.isScanning
+    }
+
+    @objc private func zoomOutAction() { canvas?.centerOnNextResize = true; browser?.zoomOut(); refresh() }
+    @objc private func zoomInAction() { canvas?.centerOnNextResize = true; browser?.zoomIn(); refresh() }
+    @objc private func fitAction() {
+        if let onToggleOneToOne {
+            onToggleOneToOne()
+            refresh()
+            return
+        }
+        guard let canvas, canvas.fitScaleForDisplay > 0 else { browser?.fitImage(); return }
+        browser?.zoom = min(12, max(0.15, 1 / canvas.fitScaleForDisplay))
+        refresh()
+    }
+    @objc private func previousAction() { browser?.previous(); refresh() }
+    @objc private func nextAction() { browser?.next(); refresh() }
+    @objc private func rotateLeftAction() { browser?.rotate(by: -90); refresh() }
+    @objc private func rotateRightAction() { browser?.rotate(by: 90); refresh() }
+    @objc private func cropAction() { onCrop?() }
+}
+
+extension ImageCanvas {
+    var fitScaleForDisplay: CGFloat { fitScale }
+}
+
+// MARK: - 裁剪浮层
+
+@MainActor
+final class CropOverlay: NSView {
+    private let image: NSImage
+    private let cgImage: CGImage
+    private let onCancel: () -> Void
+    private let onConfirm: (CGImage, CGRect) -> Void
+    private var imageRect: NSRect = .zero
+    private var selection: NSRect = .zero
+
+    private enum Handle: CaseIterable {
+        case topLeft, top, topRight, left, right, bottomLeft, bottom, bottomRight
+    }
+    private enum DragMode {
+        case none
+        case create
+        case move
+        case resize(Handle)
+    }
+    private var dragMode: DragMode = .none
+    private var dragStart: NSPoint = .zero
+    private var originalSelection: NSRect = .zero
+    private let handleSize: CGFloat = 8
+    private let handleHitRadius: CGFloat = 11
+    private let minimumSelection: CGFloat = 16
+    private var previousMouseMoved = false
+
+    init(image: NSImage, cgImage: CGImage, frame: NSRect,
+         onCancel: @escaping () -> Void,
+         onConfirm: @escaping (CGImage, CGRect) -> Void) {
+        self.image = image
+        self.cgImage = cgImage
+        self.onCancel = onCancel
+        self.onConfirm = onConfirm
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.84).cgColor
+        previousMouseMoved = window?.acceptsMouseMovedEvents ?? false
+        window?.acceptsMouseMovedEvents = true
+
+        let side: CGFloat = 40
+        let maxRect = NSRect(x: side, y: side + 52, width: bounds.width - side * 2, height: bounds.height - side * 2 - 80)
+        let scale = min(maxRect.width / CGFloat(cgImage.width), maxRect.height / CGFloat(cgImage.height))
+        let size = NSSize(width: CGFloat(cgImage.width) * scale, height: CGFloat(cgImage.height) * scale)
+        imageRect = NSRect(x: maxRect.midX - size.width / 2, y: maxRect.midY - size.height / 2,
+                           width: size.width, height: size.height)
+
+        let confirm = NSButton(frame: NSRect(x: bounds.maxX - 200, y: 14, width: 118, height: 28))
+        confirm.title = "裁剪并保存"
+        let cancel = NSButton(frame: NSRect(x: bounds.maxX - 76, y: 14, width: 60, height: 28))
+        cancel.title = "取消"
+        confirm.bezelStyle = .rounded
+        cancel.bezelStyle = .rounded
+        confirm.target = self
+        cancel.target = self
+        confirm.action = #selector(confirmCrop)
+        cancel.action = #selector(cancelCrop)
+        addSubview(confirm)
+        addSubview(cancel)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func removeFromSuperview() {
+        window?.acceptsMouseMovedEvents = previousMouseMoved
+        super.removeFromSuperview()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        image.draw(in: imageRect)
+        guard selection.width > 2, selection.height > 2 else { return }
+        NSColor.black.withAlphaComponent(0.45).setFill()
+        NSRect(x: imageRect.minX, y: imageRect.minY, width: imageRect.width, height: max(0, selection.minY - imageRect.minY)).fill()
+        NSRect(x: imageRect.minX, y: selection.maxY, width: imageRect.width, height: max(0, imageRect.maxY - selection.maxY)).fill()
+        NSRect(x: imageRect.minX, y: selection.minY, width: max(0, selection.minX - imageRect.minX), height: selection.height).fill()
+        NSRect(x: selection.maxX, y: selection.minY, width: max(0, imageRect.maxX - selection.maxX), height: selection.height).fill()
+        NSColor.white.setStroke()
+        let path = NSBezierPath(rect: selection)
+        path.lineWidth = 1.5
+        path.stroke()
+
+        // 八方向手柄：拖动角点/边中点可调整裁剪框大小
+        for point in handlePoints(selection).values {
+            let handle = NSRect(x: point.x - handleSize / 2, y: point.y - handleSize / 2,
+                                width: handleSize, height: handleSize)
+            NSColor.white.setFill()
+            NSBezierPath(rect: handle).fill()
+            NSColor.black.withAlphaComponent(0.75).setStroke()
+            let border = NSBezierPath(rect: handle)
+            border.lineWidth = 1
+            border.stroke()
+        }
+    }
+
+    private func clamp(_ point: NSPoint) -> NSPoint {
+        NSPoint(x: min(max(point.x, imageRect.minX), imageRect.maxX),
+                y: min(max(point.y, imageRect.minY), imageRect.maxY))
+    }
+
+    private func handlePoints(_ rect: NSRect) -> [Handle: NSPoint] {
+        [
+            .topLeft: NSPoint(x: rect.minX, y: rect.maxY),
+            .top: NSPoint(x: rect.midX, y: rect.maxY),
+            .topRight: NSPoint(x: rect.maxX, y: rect.maxY),
+            .left: NSPoint(x: rect.minX, y: rect.midY),
+            .right: NSPoint(x: rect.maxX, y: rect.midY),
+            .bottomLeft: NSPoint(x: rect.minX, y: rect.minY),
+            .bottom: NSPoint(x: rect.midX, y: rect.minY),
+            .bottomRight: NSPoint(x: rect.maxX, y: rect.minY)
+        ]
+    }
+
+    private func hitHandle(_ point: NSPoint) -> Handle? {
+        guard selection.width > 4, selection.height > 4 else { return nil }
+        return handlePoints(selection).first { _, handlePoint in
+            abs(point.x - handlePoint.x) <= handleHitRadius &&
+            abs(point.y - handlePoint.y) <= handleHitRadius
+        }?.key
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = clamp(convert(event.locationInWindow, from: nil))
+        dragStart = point
+        originalSelection = selection
+        if let handle = hitHandle(point) {
+            dragMode = .resize(handle)
+        } else if selection.width > 4, selection.height > 4, selection.contains(point) {
+            dragMode = .move
+        } else {
+            dragMode = .create
+            selection = NSRect(origin: point, size: .zero)
+        }
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let point = clamp(convert(event.locationInWindow, from: nil))
+        switch dragMode {
+        case .create:
+            selection = NSRect(x: min(dragStart.x, point.x), y: min(dragStart.y, point.y),
+                               width: abs(point.x - dragStart.x), height: abs(point.y - dragStart.y))
+        case .move:
+            var origin = NSPoint(x: originalSelection.origin.x + point.x - dragStart.x,
+                                 y: originalSelection.origin.y + point.y - dragStart.y)
+            origin.x = min(max(origin.x, imageRect.minX), imageRect.maxX - originalSelection.width)
+            origin.y = min(max(origin.y, imageRect.minY), imageRect.maxY - originalSelection.height)
+            selection = NSRect(origin: origin, size: originalSelection.size)
+        case .resize(let handle):
+            var left = originalSelection.minX
+            var right = originalSelection.maxX
+            var bottom = originalSelection.minY
+            var top = originalSelection.maxY
+            switch handle {
+            case .left, .topLeft, .bottomLeft: left = min(point.x, right - minimumSelection)
+            case .right, .topRight, .bottomRight: right = max(point.x, left + minimumSelection)
+            default: break
+            }
+            switch handle {
+            case .bottom, .bottomLeft, .bottomRight: bottom = min(point.y, top - minimumSelection)
+            case .top, .topLeft, .topRight: top = max(point.y, bottom + minimumSelection)
+            default: break
+            }
+            selection = NSRect(x: left, y: bottom, width: right - left, height: top - bottom)
+        case .none:
+            return
+        }
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragMode = .none
+        needsDisplay = true
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = clamp(convert(event.locationInWindow, from: nil))
+        let cursor: NSCursor
+        if let handle = hitHandle(point) {
+            switch handle {
+            case .left, .right: cursor = .resizeLeftRight
+            case .top, .bottom: cursor = .resizeUpDown
+            default: cursor = .crosshair
+            }
+        } else if selection.width > 4, selection.height > 4, selection.contains(point) {
+            cursor = .openHand
+        } else {
+            cursor = .crosshair
+        }
+        cursor.set()
+    }
+
+    @objc private func confirmCrop() {
+        guard selection.width > 4, selection.height > 4 else { return }
+        let scaleX = CGFloat(cgImage.width) / imageRect.width
+        let scaleY = CGFloat(cgImage.height) / imageRect.height
+        let rect = CGRect(x: (selection.minX - imageRect.minX) * scaleX,
+                          y: (imageRect.maxY - selection.maxY) * scaleY,
+                          width: selection.width * scaleX,
+                          height: selection.height * scaleY).integral
+        onConfirm(cgImage, rect)
+    }
+
+    @objc private func cancelCrop() { onCancel() }
+}
+
+// MARK: - AppDelegate
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private var window: NSWindow!
+    private var scrollView: NSScrollView!
+    private var canvas: ImageCanvas!
+    private var toolbar: ViewerToolbar!
+    private var browser = ImageBrowserStore()
+    private var settings = ViewerSettings.load()
+    private var cancellables = Set<AnyCancellable>()
+    private var eventMonitor: Any?
+    private var settingsTimer: Timer?
+    private var cropOverlay: CropOverlay?
+    private var lastWheelPage = Date.distantPast
+    private var lastWheelEvent = Date.distantPast
+    /// 鼠标/触控板常把一次滚动拆成多个小 delta，单看某个事件会漏翻页。
+    private var wheelAccumulatedDelta: CGFloat = 0
+    private var didApplyInitialWindowSize = false
+    /// 进入 1:1 前的窗口位置，退出 1:1 时还原。
+    private var savedFrameBeforeOneToOne: NSRect?
+    private var oneToOneActive = false
+    /// 修饰键+滚轮缩放：一次连续操作从 100% 开始，松开后下次重新从 100% 起。
+    private var modifierZoomActive = false
+
+    /// 滚轮翻页节流：90% 固定为 0.2 秒，避免一次连续滚动翻太快。
+    /// 0% = 0.80s，90% = 0.20s，100% = 0.12s。
+    private var wheelPageInterval: TimeInterval {
+        let value = min(max(settings.wheelSensitivity, 0), 1)
+        if value <= 0.9 {
+            return 0.80 - (0.80 - 0.20) * (value / 0.9)
+        }
+        return 0.20 - (0.20 - 0.12) * ((value - 0.9) / 0.1)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        // 看图助手在 Dock 中显示 LumaView 原生图标
+        NSApp.applicationIconImage = NSImage(named: "LumaView")
+        buildMenu()
+
+        canvas = ImageCanvas()
+        canvas.browser = browser
+        canvas.wantsLayer = true
+
+        scrollView = NSScrollView(frame: NSRect(x: 0, y: 62, width: 960, height: 618))
+        scrollView.documentView = canvas
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+        canvas.scrollView = scrollView
+        scrollView.autoresizingMask = [.width, .height]
+        scrollView.drawsBackground = false
+
+        toolbar = ViewerToolbar(frame: NSRect(x: 0, y: 14, width: 430, height: 40))
+        toolbar.autoresizingMask = [.maxYMargin]
+        toolbar.browser = browser
+        toolbar.canvas = canvas
+        toolbar.onCrop = { [weak self] in self?.beginCrop() }
+        toolbar.onToggleOneToOne = { [weak self] in self?.toggleOneToOne() }
+        canvas.onImageSizeChanged = { [weak self] size in
+            guard let self, !self.didApplyInitialWindowSize else { return }
+            self.didApplyInitialWindowSize = true
+            self.fitWindowToScreen(imageSize: size)
+        }
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 680))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1).cgColor
+        container.addSubview(scrollView)
+        container.addSubview(toolbar)
+
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullScreen],
+                          backing: .buffered, defer: false)
+        window.title = "XSpace 看图"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.delegate = self
+        window.contentView = container
+        window.minSize = NSSize(width: 480, height: 360)
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        browser.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor in self?.syncUI() }
+        }.store(in: &cancellables)
+
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .scrollWheel, .otherMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else { return event }
+            return MainActor.assumeIsolated { self.handle(event) }
+        }
+
+        settingsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let latest = ViewerSettings.load()
+            Task { @MainActor in
+                if latest.cacheClearToken != self.settings.cacheClearToken {
+                    ImageMemoryCache.shared.clearAll()
+                }
+                if latest != self.settings {
+                    self.settings = latest
+                    self.applyAdvancedSettings()
+                    self.syncUI()
+                }
+                self.writeCacheStats()
+            }
+        }
+        RunLoop.main.add(settingsTimer!, forMode: .common)
+
+        let args = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
+        let urls = args.compactMap { URL(string: $0) }.filter { $0.isFileURL && ImageFile.canOpen($0) }
+        if let first = urls.first {
+            browser.open(file: first)
+            for extra in urls.dropFirst() { openSeparateWindow(for: extra) }
+        }
+        applyAdvancedSettings()
+        syncUI()
+    }
+
+    /// 把高级设置同步到渲染管线。
+    private func applyAdvancedSettings() {
+        ImageMemoryCache.shared.thumbnailCacheEnabled = settings.thumbnailCacheEnabled
+        ImageDecoder.hdrMode = settings.hdrMode
+        let qualities: [NSImageInterpolation] = [.none, .medium, .high]
+        canvas.scalingQuality = qualities[min(max(settings.scalingQuality, 0), 2)]
+        canvas.needsDisplay = true
+    }
+
+    /// 缓存统计写到共享文件，偏好设置页读取后显示（纯内存缓存，不落盘图片）。
+    private func writeCacheStats() {
+        let stats = ImageMemoryCache.shared.thumbnailStats
+        let dict: [String: Any] = ["bytes": stats.bytes, "count": stats.count]
+        guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let url = base.appendingPathComponent("XSpace/imageViewerCacheStats.json")
+        try? data.write(to: url, options: .atomic)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if settings.clearCacheOnQuit { ImageMemoryCache.shared.clearAll() }
+    }
+
+    private func buildMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "关于 XSpace 看图", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 XSpace 看图", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+        NSApp.mainMenu = main
+    }
+
+    private func handle(_ event: NSEvent) -> NSEvent? {
+        if cropOverlay != nil {
+            if event.type == .keyDown && event.keyCode == 53 { dismissCrop(); return nil }
+            return event
+        }
+        switch event.type {
+        case .keyDown:
+            if settings.deleteShortcut.matches(event) {
+                do { _ = try browser.moveSelectedFileToTrash() }
+                catch {
+                    let alert = NSAlert()
+                    alert.messageText = "无法移到废纸篓"
+                    alert.informativeText = error.localizedDescription
+                    alert.runModal()
+                }
+                return nil
+            }
+            if settings.previousShortcut.matches(event) { browser.previous(); return nil }
+            if settings.nextShortcut.matches(event) { browser.next(); return nil }
+            // ↑ / ↓ 默认与 ← / → 等效翻页，不作为可录制的快捷键展示。
+            if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+                if event.keyCode == 126 { browser.previous(); return nil }
+                if event.keyCode == 125 { browser.next(); return nil }
+            }
+            if event.keyCode == 53, window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil); return nil }
+        case .scrollWheel:
+            let delta = event.deltaY
+            guard delta != 0 else { return event }
+            let activeModifiers = event.modifierFlags.intersection([.command, .option, .shift, .control]).rawValue
+            let isZoomModifier = settings.wheelZoomModifier != 0
+                && activeModifiers & settings.wheelZoomModifier == settings.wheelZoomModifier
+
+            // 按住设置好的修饰键时，滚轮用于缩放而不是翻页。
+            // 一次连续操作从 100%（原始像素）开始，上滚最大 300%，下滚最小 5%。
+            if isZoomModifier {
+                wheelAccumulatedDelta = 0
+                if !modifierZoomActive {
+                    modifierZoomActive = true
+                    let fit = canvas.fitScaleForDisplay
+                    browser.zoom = fit > 0 ? 1 / fit : 1
+                }
+                let fit = canvas.fitScaleForDisplay
+                let pixelZoom = browser.zoom * fit
+                let factor = CGFloat(pow(1.05, Double(delta)))
+                let nextPixelZoom = min(3.0, max(0.05, pixelZoom * factor))
+                browser.zoom = fit > 0 ? nextPixelZoom / fit : nextPixelZoom
+                canvas.centerOnNextResize = true
+                return nil
+            }
+            modifierZoomActive = false
+
+            guard settings.wheelPaging,
+                  event.modifierFlags.intersection([.command, .control]).isEmpty else { return event }
+
+            let now = Date()
+            // 停顿后重新开始一次滚动，避免上一次的余量被算进新手势。
+            if now.timeIntervalSince(lastWheelEvent) > 0.35 { wheelAccumulatedDelta = 0 }
+            lastWheelEvent = now
+            // 反向滚动时丢弃之前的累计量。
+            if (wheelAccumulatedDelta > 0 && delta < 0) || (wheelAccumulatedDelta < 0 && delta > 0) {
+                wheelAccumulatedDelta = 0
+            }
+            wheelAccumulatedDelta = max(-3, min(3, wheelAccumulatedDelta + delta))
+
+            let threshold: CGFloat = 1.0
+            let enoughDelta = abs(wheelAccumulatedDelta) >= threshold
+            if enoughDelta, now.timeIntervalSince(lastWheelPage) >= wheelPageInterval {
+                lastWheelPage = now
+                let goNext = settings.wheelReversed ? wheelAccumulatedDelta > 0 : wheelAccumulatedDelta < 0
+                if goNext { browser.next() } else { browser.previous() }
+                // 翻页后丢弃剩余累计量：连续滚轮每次最多翻一张，靠节流控制节奏。
+                wheelAccumulatedDelta = 0
+            }
+
+            let contentFitsVertically = canvas.frame.height <= scrollView.contentView.bounds.height + 1
+            // 翻页模式下吞掉事件，避免节流间隙里 NSScrollView 轻微挪动图片。
+            return contentFitsVertically || enoughDelta ? nil : event
+        case .otherMouseDown:
+            if event.buttonNumber == 2, settings.middleClickFullscreen {
+                window.toggleFullScreen(nil)
+                return nil
+            }
+        default: break
+        }
+        return event
+    }
+
+    private func syncUI() {
+        window.title = browser.windowTitle
+        canvas.viewportSize = scrollView.contentView.bounds.size
+        canvas.resizeToContent()
+        canvas.updateLayout()
+        toolbar.refresh()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        canvas.viewportSize = scrollView.contentView.bounds.size
+        canvas.resizeToContent()
+        toolbar.centerInContainer()
+        toolbar.refresh()
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        canvas.centerOnNextResize = true
+        canvas.viewportSize = scrollView.contentView.bounds.size
+        canvas.resizeToContent()
+    }
+
+    /// 1:1 与初始适配缩放之间切换；进入 1:1 时把窗口放到可用区域的最大尺寸。
+    @objc private func toggleOneToOne() {
+        guard let canvas else { return }
+        modifierZoomActive = false
+        let target = oneToOneZoom(for: canvas)
+        let alreadyAtActualSize = abs(browser.zoom - target) < 0.02
+
+        if alreadyAtActualSize {
+            browser.zoom = 1
+            oneToOneActive = false
+            if let saved = savedFrameBeforeOneToOne {
+                window.setFrame(saved, display: true)
+                savedFrameBeforeOneToOne = nil
+            }
+        } else {
+            if savedFrameBeforeOneToOne == nil {
+                savedFrameBeforeOneToOne = window.frame
+            }
+            if let screen = window.screen {
+                window.setFrame(screen.visibleFrame, display: true)
+            }
+            window.contentView?.layoutSubtreeIfNeeded()
+            canvas.viewportSize = scrollView.contentView.bounds.size
+            canvas.resizeToContent()
+            browser.zoom = oneToOneZoom(for: canvas)
+            // 必须在写入 1:1 缩放之后再请求居中：提前置位会被上一次
+            // resizeToContent() 消费，结果按旧缩放计算并停在图片底部。
+            canvas.centerOnNextResize = true
+            oneToOneActive = true
+        }
+
+        canvas.viewportSize = scrollView.contentView.bounds.size
+        canvas.resizeToContent()
+        toolbar.refresh()
+    }
+
+    private func oneToOneZoom(for canvas: ImageCanvas) -> CGFloat {
+        let fit = canvas.fitScaleForDisplay
+        return fit > 0 ? min(12, max(0.15, 1 / fit)) : 1
+    }
+
+    /// 按图片比例和屏幕可用高度自动确定窗口大小，并居中显示。
+    private func fitWindowToScreen(imageSize: CGSize) {
+        guard let screen = window.screen, imageSize.width > 0, imageSize.height > 0 else { return }
+        let visible = screen.visibleFrame
+        let aspect = imageSize.width / imageSize.height
+        let maxHeight = visible.height * 0.90
+        let maxWidth = visible.width * 0.86
+
+        var height = maxHeight
+        var width = height * aspect
+        if width > maxWidth {
+            width = maxWidth
+            height = width / aspect
+        }
+        width = min(max(width, 480), visible.width - 40)
+        height = min(max(height, 360), visible.height - 40)
+
+        let frame = NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2,
+                           width: width, height: height)
+        window.setFrame(frame, display: true)
+        canvas.viewportSize = scrollView.contentView.bounds.size
+        canvas.resizeToContent()
+        toolbar.centerInContainer()
+        toolbar.refresh()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    private func openSeparateWindow(for url: URL) {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        NSWorkspace.shared.open([url], withApplicationAt: Bundle.main.bundleURL,
+                                configuration: config, completionHandler: nil)
+    }
+
+    // MARK: 裁剪
+
+    private func beginCrop() {
+        guard let url = browser.selectedURL,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 6000
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return }
+        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        let overlay = CropOverlay(image: image, cgImage: cg, frame: window.contentView!.bounds,
+                                  onCancel: { [weak self] in self?.dismissCrop() },
+                                  onConfirm: { [weak self] cgImage, rect in
+                                      self?.saveCrop(cgImage, rect, sourceURL: url)
+                                  })
+        cropOverlay = overlay
+        window.contentView?.addSubview(overlay)
+    }
+
+    private func dismissCrop() {
+        cropOverlay?.removeFromSuperview()
+        cropOverlay = nil
+    }
+
+    private func saveCrop(_ cgImage: CGImage, _ rect: CGRect, sourceURL: URL) {
+        guard let cropped = cgImage.cropping(to: rect) else { dismissCrop(); return }
+        let base = (sourceURL.path as NSString).deletingPathExtension
+        var target = URL(fileURLWithPath: base + "-cropped.png")
+        var index = 2
+        while FileManager.default.fileExists(atPath: target.path) {
+            target = URL(fileURLWithPath: base + "-cropped-\(index).png")
+            index += 1
+        }
+        guard let dest = CGImageDestinationCreateWithURL(target as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            dismissCrop(); return
+        }
+        CGImageDestinationAddImage(dest, cropped, nil)
+        guard CGImageDestinationFinalize(dest) else { dismissCrop(); return }
+        dismissCrop()
+        browser.open(file: target)
+    }
+}
+
+@main
+struct XSpaceImageViewerApp {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}

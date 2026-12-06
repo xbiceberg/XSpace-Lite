@@ -1,0 +1,612 @@
+import Foundation
+import AppKit
+
+// MARK: - 看图助手设置（与主程序共享，助手每秒热加载）
+
+struct ImageViewerSettings: Codable {
+    var deleteShortcut: KeyShortcut
+    var previousShortcut: KeyShortcut
+    var nextShortcut: KeyShortcut
+    var wheelPaging: Bool
+    var wheelReversed: Bool
+    var middleClickFullscreen: Bool
+    var wheelSensitivity: Double = 0.90
+    /// 按住该修饰键滚动滚轮时缩放图片，默认 Command。
+    var wheelZoomModifier: UInt = NSEvent.ModifierFlags.command.rawValue
+    // 高级设置
+    var thumbnailCacheEnabled: Bool = true
+    var clearCacheOnQuit: Bool = false
+    var displayUnit: Int = 0            // 0 = 像素, 1 = 点
+    var scalingQuality: Int = 0         // 0 = 像素化（锐利）, 1 = 平滑, 2 = 高质量
+    var hdrMode: Int = 0                // 0 = 自动, 1 = 开启, 2 = 关闭
+    var cacheClearToken: Int = 0
+
+    enum CodingKeys: String, CodingKey {
+        case deleteShortcut, previousShortcut, nextShortcut
+        case wheelPaging, wheelReversed, middleClickFullscreen, wheelSensitivity, wheelZoomModifier
+        case thumbnailCacheEnabled, clearCacheOnQuit, displayUnit, scalingQuality, hdrMode, cacheClearToken
+    }
+
+    init(deleteShortcut: KeyShortcut,
+         previousShortcut: KeyShortcut,
+         nextShortcut: KeyShortcut,
+         wheelPaging: Bool,
+         wheelReversed: Bool,
+         middleClickFullscreen: Bool,
+         wheelSensitivity: Double = 0.90,
+         wheelZoomModifier: UInt = NSEvent.ModifierFlags.command.rawValue,
+         thumbnailCacheEnabled: Bool = true,
+         clearCacheOnQuit: Bool = false,
+         displayUnit: Int = 0,
+         scalingQuality: Int = 0,
+         hdrMode: Int = 0,
+         cacheClearToken: Int = 0) {
+        self.deleteShortcut = deleteShortcut
+        self.previousShortcut = previousShortcut
+        self.nextShortcut = nextShortcut
+        self.wheelPaging = wheelPaging
+        self.wheelReversed = wheelReversed
+        self.middleClickFullscreen = middleClickFullscreen
+        self.wheelSensitivity = wheelSensitivity
+        self.wheelZoomModifier = wheelZoomModifier
+        self.thumbnailCacheEnabled = thumbnailCacheEnabled
+        self.clearCacheOnQuit = clearCacheOnQuit
+        self.displayUnit = displayUnit
+        self.scalingQuality = scalingQuality
+        self.hdrMode = hdrMode
+        self.cacheClearToken = cacheClearToken
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deleteShortcut = try c.decode(KeyShortcut.self, forKey: .deleteShortcut)
+        previousShortcut = try c.decode(KeyShortcut.self, forKey: .previousShortcut)
+        nextShortcut = try c.decode(KeyShortcut.self, forKey: .nextShortcut)
+        wheelPaging = try c.decode(Bool.self, forKey: .wheelPaging)
+        wheelReversed = try c.decode(Bool.self, forKey: .wheelReversed)
+        middleClickFullscreen = try c.decode(Bool.self, forKey: .middleClickFullscreen)
+        wheelSensitivity = try c.decodeIfPresent(Double.self, forKey: .wheelSensitivity) ?? 0.90
+        wheelZoomModifier = try c.decodeIfPresent(UInt.self, forKey: .wheelZoomModifier) ?? NSEvent.ModifierFlags.command.rawValue
+        thumbnailCacheEnabled = try c.decodeIfPresent(Bool.self, forKey: .thumbnailCacheEnabled) ?? true
+        clearCacheOnQuit = try c.decodeIfPresent(Bool.self, forKey: .clearCacheOnQuit) ?? false
+        displayUnit = try c.decodeIfPresent(Int.self, forKey: .displayUnit) ?? 0
+        scalingQuality = try c.decodeIfPresent(Int.self, forKey: .scalingQuality) ?? 0
+        hdrMode = try c.decodeIfPresent(Int.self, forKey: .hdrMode) ?? 0
+        cacheClearToken = try c.decodeIfPresent(Int.self, forKey: .cacheClearToken) ?? 0
+    }
+
+    static let defaults = ImageViewerSettings(
+        deleteShortcut: KeyShortcut(keyCode: 51, modifiers: 0, keyTitle: "⌫"),
+        previousShortcut: KeyShortcut(keyCode: 123, modifiers: 0, keyTitle: "←"),
+        nextShortcut: KeyShortcut(keyCode: 124, modifiers: 0, keyTitle: "→"),
+        wheelPaging: true,
+        wheelReversed: false,
+        middleClickFullscreen: true
+    )
+
+    static var settingsURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("XSpace", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("imageViewerSettings.json")
+    }
+
+    /// 旧版本录制时把方向键等写成私有区字符（显示为小方块），加载时按 keyCode 还原
+    private static func readable(_ shortcut: KeyShortcut) -> KeyShortcut {
+        let known: [UInt16: String] = [
+            36: "↩", 48: "⇥", 49: "空格", 51: "⌫", 53: "Esc",
+            117: "⌦", 123: "←", 124: "→", 125: "↓", 126: "↑"
+        ]
+        var result = shortcut
+        if let name = known[shortcut.keyCode] {
+            result.keyTitle = name
+        } else if let scalar = shortcut.keyTitle.unicodeScalars.first,
+                  scalar.value >= 0xF700 && scalar.value <= 0xF8FF {
+            result.keyTitle = "键码\(shortcut.keyCode)"
+        }
+        return result
+    }
+
+    static var current: ImageViewerSettings {
+        guard let data = try? Data(contentsOf: settingsURL),
+              let decoded = try? JSONDecoder().decode(ImageViewerSettings.self, from: data) else {
+            return .defaults
+        }
+        var fixed = decoded
+        fixed.deleteShortcut = readable(decoded.deleteShortcut)
+        fixed.previousShortcut = readable(decoded.previousShortcut)
+        fixed.nextShortcut = readable(decoded.nextShortcut)
+        return fixed
+    }
+
+    static var cacheStatsURL: URL {
+        settingsURL.deletingLastPathComponent().appendingPathComponent("imageViewerCacheStats.json")
+    }
+
+    static func cacheStatsText() -> String {
+        guard let data = try? Data(contentsOf: cacheStatsURL),
+              let stats = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let bytes = stats["bytes"] as? Int, let count = stats["count"] as? Int else {
+            return "0B, 0张"
+        }
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .binary
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        return "\(formatter.string(fromByteCount: Int64(bytes))), \(count)张"
+    }
+
+    static func save(_ settings: ImageViewerSettings) {
+        guard let data = try? JSONEncoder().encode(settings) else { return }
+        try? data.write(to: settingsURL, options: .atomic)
+    }
+}
+
+// MARK: - 看图助手启动器
+
+enum ImageViewer {
+    /// 交由 LumaView 移植核心处理的格式
+    static let supportedExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "jpe", "gif", "heic", "heif", "webp",
+        "tiff", "tif", "bmp", "ico", "pdf", "avif", "jxl"
+    ]
+
+    static func isSupported(_ url: URL) -> Bool {
+        supportedExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    @discardableResult
+    static func open(_ urls: [URL]) -> Bool {
+        guard !urls.isEmpty,
+              let helper = Bundle.main.url(forResource: "XSpaceImageViewer", withExtension: "app") else { return false }
+        let executable = helper.appendingPathComponent("Contents/MacOS/XSpaceImageViewer")
+        guard FileManager.default.fileExists(atPath: executable.path) else { return false }
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = urls.map(\.absoluteString)
+        do {
+            try process.run()
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+// MARK: - 可录制单键 / 组合键的控件
+
+final class ViewerShortcutRecorder: NSView {
+    var getShortcut: () -> KeyShortcut = { .defaultUndo }
+    var setShortcut: (KeyShortcut) -> Void = { _ in }
+
+    private let label = NSTextField(labelWithString: "")
+    private var recording = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.separatorColor.cgColor
+        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        label.frame = NSRect(x: 10, y: 4, width: frameRect.width - 20, height: 18)
+        label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        label.alignment = .center
+        label.isEditable = false
+        label.isSelectable = false
+        addSubview(label)
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var acceptsFirstResponder: Bool { recording }
+
+    override func mouseDown(with event: NSEvent) {
+        recording = true
+        window?.makeFirstResponder(self)
+        refresh()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        recording = true
+        let ok = super.becomeFirstResponder()
+        refresh()
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        recording = false
+        refresh()
+        return ok
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // Esc 取消录制
+            window?.makeFirstResponder(nil)
+            return
+        }
+        let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
+        // 方向键等会返回私有区字符，优先用可读名称
+        let title = Self.keyTitle(for: event.keyCode)
+            ?? (event.charactersIgnoringModifiers?.uppercased().first).map(String.init)
+            ?? "?"
+        setShortcut(KeyShortcut(keyCode: event.keyCode, modifiers: flags.rawValue, keyTitle: title))
+        window?.makeFirstResponder(nil)
+        refresh()
+    }
+
+    func refresh() {
+        let active = window?.firstResponder === self
+        label.stringValue = active ? L("按下按键…") : getShortcut().displayString
+        layer?.borderColor = active ? NSColor.controlAccentColor.cgColor : NSColor.separatorColor.cgColor
+    }
+
+    private static func keyTitle(for code: UInt16) -> String? {
+        let names: [UInt16: String] = [
+            36: "↩", 48: "⇥", 49: L("空格"), 51: "⌫", 53: "Esc",
+            123: "←", 124: "→", 125: "↓", 126: "↑", 117: "⌦", 144: "F2"
+        ]
+        return names[code]
+    }
+}
+
+// MARK: - 可录制的滚轮修饰键控件
+
+final class ViewerModifierRecorder: NSControl {
+    var getModifier: () -> UInt = { NSEvent.ModifierFlags.command.rawValue }
+    var setModifier: (UInt) -> Void = { _ in }
+
+    private let label = NSTextField(labelWithString: "")
+    private var recording = false
+    private var eventMonitor: Any?
+
+    deinit {
+        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.separatorColor.cgColor
+        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        label.frame = NSRect(x: 8, y: 4, width: frameRect.width - 16, height: 18)
+        label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        label.alignment = .center
+        label.isEditable = false
+        label.isSelectable = false
+        addSubview(label)
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var acceptsFirstResponder: Bool { recording }
+
+    override func mouseDown(with event: NSEvent) {
+        startRecording()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        recording = true
+        let ok = super.becomeFirstResponder()
+        refresh()
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if eventMonitor != nil {
+            finishRecording()
+        } else {
+            recording = false
+            refresh()
+        }
+        return ok
+    }
+
+    /// 修饰键单独按下时 AppKit 不会把 flagsChanged 派发给 NSView，
+    /// 因此录制期间挂一个局部事件监听来捕获 ⌘ / ⌥ / ⌃ / ⇧。
+    private func startRecording() {
+        guard eventMonitor == nil else { return }
+        recording = true
+        window?.makeFirstResponder(self)
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .flagsChanged {
+                let flags = event.modifierFlags.intersection([.command, .option, .shift, .control]).rawValue
+                if flags != 0 {
+                    self.setModifier(flags)
+                    self.finishRecording()
+                    return nil
+                }
+            } else if event.keyCode == 53 {
+                self.finishRecording()
+                return nil
+            }
+            return event
+        }
+        refresh()
+    }
+
+    private func finishRecording() {
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
+        }
+        recording = false
+        if window?.firstResponder === self { window?.makeFirstResponder(nil) }
+        refresh()
+    }
+
+    func refresh() {
+        let active = window?.firstResponder === self
+        label.stringValue = active ? L("按下修饰键…") : Self.title(for: getModifier())
+        layer?.borderColor = active ? NSColor.controlAccentColor.cgColor : NSColor.separatorColor.cgColor
+    }
+
+    static func title(for flags: UInt) -> String {
+        let items: [(UInt, String, String)] = [
+            (NSEvent.ModifierFlags.command.rawValue, "Command", "⌘"),
+            (NSEvent.ModifierFlags.option.rawValue, "Option", "⌥"),
+            (NSEvent.ModifierFlags.control.rawValue, "Control", "⌃"),
+            (NSEvent.ModifierFlags.shift.rawValue, "Shift", "⇧")
+        ]
+        let names = items.compactMap { flag, name, symbol -> String? in
+            flags & flag == 0 ? nil : "\(name) (\(symbol))"
+        }
+        return names.isEmpty ? L("未设置") : names.joined(separator: " + ")
+    }
+}
+
+// MARK: - 偏好设置「看图」页
+
+extension AppDelegate {
+    private func viewerLabel(_ title: String, frame: NSRect, alignment: NSTextAlignment = .left) -> NSTextField {
+        let label = NSTextField(labelWithString: title)
+        label.frame = frame
+        label.alignment = alignment
+        label.font = NSFont.systemFont(ofSize: 12)
+        label.textColor = .labelColor
+        label.isSelectable = false
+        return label
+    }
+
+    func imageViewerTabItem() -> NSTabViewItem {
+        let item = NSTabViewItem(identifier: "imageViewer")
+        item.label = L("看图")
+        // 580 与偏好设置 NSTabView 的内容区等高，避免顶部出现一大片空白。
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 580))
+        let titleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let cardX: CGFloat = 8
+        let cardW: CGFloat = 528
+        let labelX: CGFloat = 14
+        let labelW: CGFloat = 96 // 足够容纳「处理 HDR 图片」，不会被裁切
+        let controlX: CGFloat = 118
+
+        // MARK: 快捷键
+        // 三块卡片统一 12pt 外边距、12pt 间距；去掉录制说明后收紧高度。
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 434, width: cardW, height: 134)))
+        let shortcutTitle = viewerLabel(L("快捷键"), frame: NSRect(x: labelX, y: 540, width: labelW, height: 20), alignment: .right)
+        shortcutTitle.font = titleFont
+        view.addSubview(shortcutTitle)
+
+        let defaults = ImageViewerSettings.current
+        let rows: [(String, CGFloat, KeyShortcut, (inout ImageViewerSettings, KeyShortcut) -> Void)] = [
+            (L("移到废纸篓"), 510, defaults.deleteShortcut, { $0.deleteShortcut = $1 }),
+            (L("上一张"), 480, defaults.previousShortcut, { $0.previousShortcut = $1 }),
+            (L("下一张"), 450, defaults.nextShortcut, { $0.nextShortcut = $1 })
+        ]
+        for (name, y, initial, apply) in rows {
+            view.addSubview(viewerLabel(name, frame: NSRect(x: controlX, y: y, width: 90, height: 20)))
+            let recorder = ViewerShortcutRecorder(frame: NSRect(x: 224, y: y - 3, width: 120, height: 26))
+            recorder.getShortcut = { initial }
+            recorder.setShortcut = { shortcut in
+                var settings = ImageViewerSettings.current
+                apply(&settings, shortcut)
+                ImageViewerSettings.save(settings)
+                recorder.getShortcut = { shortcut }
+                recorder.refresh()
+            }
+            recorder.refresh()
+            view.addSubview(recorder)
+        }
+
+        // MARK: 鼠标
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 196, width: cardW, height: 226)))
+        let mouseTitle = viewerLabel(L("鼠标"), frame: NSRect(x: labelX, y: 394, width: labelW, height: 20), alignment: .right)
+        mouseTitle.font = titleFont
+        view.addSubview(mouseTitle)
+
+        let settings = ImageViewerSettings.current
+        func switchButton(_ title: String, x: CGFloat, y: CGFloat, width: CGFloat, action: Selector, on: Bool) -> NSButton {
+            let button = NSButton(title: title, target: self, action: action)
+            button.frame = NSRect(x: x, y: y, width: width, height: 20)
+            button.setButtonType(.switch)
+            button.state = on ? .on : .off
+            view.addSubview(button)
+            return button
+        }
+        _ = switchButton(L("滚轮翻页（向下 = 下一张）"), x: controlX, y: 388, width: 240, action: #selector(toggleViewerWheelPaging(_:)), on: settings.wheelPaging)
+        _ = switchButton(L("反转滚轮方向"), x: controlX, y: 358, width: 240, action: #selector(toggleViewerWheelReverse(_:)), on: settings.wheelReversed)
+        _ = switchButton(L("鼠标中键切换全屏"), x: controlX, y: 328, width: 240, action: #selector(toggleViewerMiddleClick(_:)), on: settings.middleClickFullscreen)
+
+        view.addSubview(viewerLabel(L("翻页灵敏度"), frame: NSRect(x: controlX, y: 298, width: 76, height: 20)))
+        let sensitivity = NSSlider(value: settings.wheelSensitivity, minValue: 0, maxValue: 1,
+                                   target: self, action: #selector(changeViewerWheelSensitivity(_:)))
+        sensitivity.frame = NSRect(x: 198, y: 294, width: 250, height: 20)
+        sensitivity.isContinuous = true
+        view.addSubview(sensitivity)
+        let sensitivityValue = viewerLabel("\(Int(settings.wheelSensitivity * 100))%",
+                                           frame: NSRect(x: 458, y: 298, width: 56, height: 20), alignment: .right)
+        sensitivityValue.tag = 902
+        sensitivityValue.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        sensitivityValue.textColor = NSColor.secondaryLabelColor
+        view.addSubview(sensitivityValue)
+
+        view.addSubview(viewerLabel(L("滚轮缩放修饰键"), frame: NSRect(x: labelX, y: 264, width: labelW, height: 20), alignment: .right))
+        var modifierValue = settings.wheelZoomModifier
+        let modifierRecorder = ViewerModifierRecorder(frame: NSRect(x: 224, y: 260, width: 220, height: 26))
+        modifierRecorder.tag = 905
+        modifierRecorder.getModifier = { modifierValue }
+        modifierRecorder.setModifier = { flags in
+            modifierValue = flags
+            var latest = ImageViewerSettings.current
+            latest.wheelZoomModifier = flags
+            ImageViewerSettings.save(latest)
+            modifierRecorder.refresh()
+        }
+        modifierRecorder.refresh()
+        view.addSubview(modifierRecorder)
+
+        let modifierHint = viewerLabel(L("点击方框按下 ⌘ / ⌥ / ⌃ / ⇧ 更换；按住滚轮 5%–300% 缩放"),
+                                       frame: NSRect(x: 224, y: 242, width: 300, height: 14))
+        modifierHint.font = NSFont.systemFont(ofSize: 10)
+        modifierHint.textColor = NSColor.tertiaryLabelColor
+        view.addSubview(modifierHint)
+
+        let resetModifier = NSButton(title: L("恢复默认快捷键"), target: self,
+                                     action: #selector(resetViewerWheelZoomModifier(_:)))
+        resetModifier.frame = NSRect(x: 224, y: 216, width: 130, height: 24)
+        resetModifier.bezelStyle = .rounded
+        view.addSubview(resetModifier)
+
+        // MARK: 高级
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 12, width: cardW, height: 172)))
+        let advancedTitle = viewerLabel(L("高级"), frame: NSRect(x: labelX, y: 156, width: labelW, height: 20), alignment: .right)
+        advancedTitle.font = titleFont
+        view.addSubview(advancedTitle)
+
+        _ = switchButton(L("缩略图缓存"), x: controlX, y: 156, width: 110,
+                         action: #selector(toggleViewerThumbnailCache(_:)), on: settings.thumbnailCacheEnabled)
+        let cacheStats = viewerLabel(ImageViewerSettings.cacheStatsText(), frame: NSRect(x: 240, y: 156, width: 140, height: 20))
+        cacheStats.font = NSFont.systemFont(ofSize: 11)
+        cacheStats.textColor = NSColor.secondaryLabelColor
+        cacheStats.tag = 903
+        view.addSubview(cacheStats)
+
+        let clearButton = NSButton(title: L("清除"), target: self, action: #selector(clearViewerCache(_:)))
+        clearButton.frame = NSRect(x: controlX, y: 124, width: 78, height: 26)
+        clearButton.bezelStyle = .rounded
+        view.addSubview(clearButton)
+
+        view.addSubview(viewerLabel(L("图片显示单位"), frame: NSRect(x: labelX, y: 92, width: labelW, height: 20), alignment: .right))
+        let unitPixel = NSButton(title: L("像素"), target: self, action: #selector(changeViewerDisplayUnit(_:)))
+        unitPixel.frame = NSRect(x: controlX, y: 92, width: 60, height: 20)
+        unitPixel.setButtonType(.radio)
+        unitPixel.tag = 0
+        unitPixel.state = settings.displayUnit == 0 ? .on : .off
+        view.addSubview(unitPixel)
+        let unitPoint = NSButton(title: L("点"), target: self, action: #selector(changeViewerDisplayUnit(_:)))
+        unitPoint.frame = NSRect(x: 186, y: 92, width: 60, height: 20)
+        unitPoint.setButtonType(.radio)
+        unitPoint.tag = 1
+        unitPoint.state = settings.displayUnit == 1 ? .on : .off
+        view.addSubview(unitPoint)
+
+        view.addSubview(viewerLabel(L("图片缩放质量"), frame: NSRect(x: labelX, y: 60, width: labelW, height: 20), alignment: .right))
+        let quality = NSPopUpButton(frame: NSRect(x: controlX, y: 56, width: 230, height: 26), pullsDown: false)
+        quality.addItems(withTitles: [L("像素化（锐利）"), L("平滑"), L("高质量（平滑 + 优化）")])
+        quality.selectItem(at: min(max(settings.scalingQuality, 0), 2))
+        quality.target = self
+        quality.action = #selector(changeViewerScalingQuality(_:))
+        view.addSubview(quality)
+
+        view.addSubview(viewerLabel(L("处理 HDR 图片"), frame: NSRect(x: labelX, y: 28, width: labelW, height: 20), alignment: .right))
+        let hdr = NSPopUpButton(frame: NSRect(x: controlX, y: 24, width: 230, height: 26), pullsDown: false)
+        hdr.addItems(withTitles: [L("自动"), L("开启"), L("关闭")])
+        hdr.selectItem(at: min(max(settings.hdrMode, 0), 2))
+        hdr.target = self
+        hdr.action = #selector(changeViewerHDRMode(_:))
+        view.addSubview(hdr)
+
+        let cacheNote = viewerLabel(L("缓存仅保存在内存中，不会写入磁盘。"),
+                                   frame: NSRect(x: 206, y: 128, width: 300, height: 14))
+        cacheNote.font = NSFont.systemFont(ofSize: 10)
+        cacheNote.textColor = NSColor.tertiaryLabelColor
+        view.addSubview(cacheNote)
+
+        item.view = view
+        return item
+    }
+
+    @objc private func toggleViewerWheelPaging(_ sender: NSButton) {
+        var settings = ImageViewerSettings.current
+        settings.wheelPaging = sender.state == .on
+        ImageViewerSettings.save(settings)
+    }
+
+    @objc private func toggleViewerWheelReverse(_ sender: NSButton) {
+        var settings = ImageViewerSettings.current
+        settings.wheelReversed = sender.state == .on
+        ImageViewerSettings.save(settings)
+    }
+
+    @objc private func toggleViewerMiddleClick(_ sender: NSButton) {
+        var settings = ImageViewerSettings.current
+        settings.middleClickFullscreen = sender.state == .on
+        ImageViewerSettings.save(settings)
+    }
+
+    @objc private func changeViewerWheelSensitivity(_ sender: NSSlider) {
+        let value = min(1, max(0, sender.doubleValue))
+        var settings = ImageViewerSettings.current
+        settings.wheelSensitivity = value
+        ImageViewerSettings.save(settings)
+        if let label = sender.superview?.viewWithTag(902) as? NSTextField {
+            label.stringValue = "\(Int(value * 100))%"
+        }
+    }
+
+    @objc private func resetViewerWheelZoomModifier(_ sender: NSButton) {
+        let defaultValue = NSEvent.ModifierFlags.command.rawValue
+        var settings = ImageViewerSettings.current
+        settings.wheelZoomModifier = defaultValue
+        ImageViewerSettings.save(settings)
+        if let recorder = sender.superview?.viewWithTag(905) as? ViewerModifierRecorder {
+            recorder.getModifier = { defaultValue }
+            recorder.refresh()
+        }
+    }
+
+    @objc private func toggleViewerThumbnailCache(_ sender: NSButton) {
+        var settings = ImageViewerSettings.current
+        settings.thumbnailCacheEnabled = sender.state == .on
+        ImageViewerSettings.save(settings)
+    }
+
+    @objc private func toggleViewerClearCacheOnQuit(_ sender: NSButton) {
+        var settings = ImageViewerSettings.current
+        settings.clearCacheOnQuit = sender.state == .on
+        ImageViewerSettings.save(settings)
+    }
+
+    @objc private func clearViewerCache(_ sender: NSButton) {
+        var settings = ImageViewerSettings.current
+        settings.cacheClearToken += 1
+        ImageViewerSettings.save(settings)
+        if let label = sender.superview?.viewWithTag(903) as? NSTextField {
+            label.stringValue = "0B, 0张"
+        }
+    }
+
+    @objc private func changeViewerDisplayUnit(_ sender: NSButton) {
+        var settings = ImageViewerSettings.current
+        settings.displayUnit = sender.tag
+        ImageViewerSettings.save(settings)
+    }
+
+    @objc private func changeViewerScalingQuality(_ sender: NSPopUpButton) {
+        var settings = ImageViewerSettings.current
+        settings.scalingQuality = sender.indexOfSelectedItem
+        ImageViewerSettings.save(settings)
+    }
+
+    @objc private func changeViewerHDRMode(_ sender: NSPopUpButton) {
+        var settings = ImageViewerSettings.current
+        settings.hdrMode = sender.indexOfSelectedItem
+        ImageViewerSettings.save(settings)
+    }
+}
