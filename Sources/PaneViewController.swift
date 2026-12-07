@@ -8,6 +8,8 @@ protocol PaneDelegate: AnyObject {
     func pane(_ pane: PaneViewController, openInOtherPane url: URL)
     /// 用独立的单窗口打开某个目录（关掉该窗口不影响主程序）
     func pane(_ pane: PaneViewController, openInNewWindow url: URL)
+    /// 拖动结束时按屏幕坐标找同窗口其它窗格里的文件夹落点
+    func pane(_ pane: PaneViewController, folderAtScreenPoint point: NSPoint) -> (pane: PaneViewController, url: URL)?
 }
 
 extension FileClipboard {
@@ -127,11 +129,13 @@ final class IconCollectionView: NSCollectionView {
     /// 同窗格内拖进文件夹由 PaneViewController 在拖动结束时补做，见 draggingSession(_:endedAt:)。
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         pane?.beginDropTracking()
-        return pane?.validateExternalDrop(sender) ?? []
+        let op = super.draggingEntered(sender)
+        return op.isEmpty ? (pane?.validateExternalDrop(sender) ?? []) : op
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        return pane?.validateExternalDrop(sender) ?? []
+        let op = super.draggingUpdated(sender)
+        return op.isEmpty ? (pane?.validateExternalDrop(sender) ?? []) : op
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -1317,9 +1321,10 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         collectionView.allowsEmptySelection = true
         collectionView.backgroundColors = [.clear]
         collectionView.register(IconCollectionViewItem.self, forItemWithIdentifier: itemIdentifier)
-        // 既要当拖动源也要当落点：落点走集合视图自己的 validateDrop / acceptDrop，
+        // 集合视图只当拖动源；落点统一交给外层 PaneContainerView，
+        // 否则 NSCollectionView 会抢走拖放但松手时不派发 performDragOperation，
+        // 导致拖到文件夹上没反应、拖到空白处却可以。
         // 自己拖自己的情况由 draggingSession(_:endedAt:) 兜底（见 completeDropInsidePane）。
-        collectionView.registerForDraggedTypes([.fileURL])
         collectionView.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
         collectionView.setDraggingSourceOperationMask(.copy, forLocal: false)
         collectionView.onDoubleClickItem = { [weak self] indexPath in self?.openItem(at: indexPath.item) }
@@ -2946,6 +2951,9 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         return displayedItems[index].url
     }
 
+    /// 供同窗口其它窗格在拖动结束时探测本窗格的文件夹落点
+    func folderURLAtWindowPoint(_ point: NSPoint) -> URL? { dropDestination(atWindowPoint: point) }
+
     /// 拖动位置对应的文件夹图格 / 行号；不是文件夹时返回 nil
     private func dropTargetIndex(atWindowPoint point: NSPoint) -> Int? {
         switch viewMode {
@@ -3204,17 +3212,29 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         // 按 Esc 取消时也会带着空操作结束，此时鼠标键还按着，不能当成“落在文件夹上”
         guard operation.isEmpty, !draggingURLs.isEmpty, NSEvent.pressedMouseButtons == 0 else { return }
         guard let window = view.window else { return }
-        let local = view.convert(window.convertPoint(fromScreen: screenPoint), from: nil)
-        guard view.bounds.contains(local), let target = folderURL(at: local, in: view) else {
-            return
+        let windowPoint = window.convertPoint(fromScreen: screenPoint)
+
+        // 先找本窗格，再找同一窗口里的其它窗格：
+        // 图标视图作为落点时 AppKit 不派发 performDragOperation，只能由拖动源在结束时补做。
+        var targetPane = self
+        var target: URL?
+        let local = view.convert(windowPoint, from: nil)
+        if view.bounds.contains(local) {
+            target = folderURL(at: local, in: view)
         }
+        if target == nil, let found = delegate?.pane(self, folderAtScreenPoint: screenPoint) {
+            targetPane = found.pane
+            target = found.url
+        }
+        guard let target else { return }
+
         // 拖到自身上（或自身就是目标）不做任何事，避免把文件夹塞进自己里面
         let sources = draggingURLs.filter { $0.standardizedFileURL != target.standardizedFileURL }
         guard !sources.isEmpty else { return }
         let results = FileOperations.copyItems(sources, into: target,
                                                move: !NSEvent.modifierFlags.contains(.option))
-        refresh()
-        results.first.map { select(url: $0) }
+        targetPane.refresh()
+        results.first.map { targetPane.select(url: $0) }
     }
 
     /// 视图内坐标 → 该位置的文件夹（图标视图落在文件夹图格上、列表视图落在文件夹行上）

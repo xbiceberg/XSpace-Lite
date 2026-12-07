@@ -460,6 +460,18 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
         onOpenInNewWindow?(url)
     }
 
+    /// 拖动结束时按屏幕坐标找同窗口其它窗格里的文件夹落点
+    func pane(_ pane: PaneViewController, folderAtScreenPoint point: NSPoint) -> (pane: PaneViewController, url: URL)? {
+        guard let window = pane.view.window else { return nil }
+        let windowPoint = window.convertPoint(fromScreen: point)
+        for candidate in panes where candidate.view.window === window {
+            if let url = candidate.folderURLAtWindowPoint(windowPoint) {
+                return (candidate, url)
+            }
+        }
+        return nil
+    }
+
     func sidebar(_ sidebar: SidebarViewController, didSelect url: URL) {
         activePane.navigate(to: url)
         activePane.activate()
