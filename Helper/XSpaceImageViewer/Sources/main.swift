@@ -590,7 +590,10 @@ final class ViewerTitleBar: NSView {
     }
 
     /// 圆点和文件名之外都交给标题条自己，这样在文件名上按住也能拖动窗口。
+    /// hitTest 收到的是父视图坐标系的点，必须用 frame.contains 判断：
+    /// 无条件返回 self 会把整个窗口（包括底部工具栏）的点击全部吃掉。
     override func hitTest(_ point: NSPoint) -> NSView? {
+        guard frame.contains(point) else { return nil }
         let hit = super.hitTest(point)
         if hit === closeButton || hit === minimizeButton || hit === zoomButton { return hit }
         return self
@@ -631,18 +634,32 @@ final class ViewerTitleBar: NSView {
     @objc private func minimizeTapped() { window?.miniaturize(nil) }
     @objc private func zoomTapped() { window?.zoom(nil) }
 
+    /// 拖动起点：标题条按住期间用鼠标绝对位移移窗（与画布拖动一致，比 delta 稳）。
+    private var dragStartMouse: NSPoint = .zero
+    private var dragStartOrigin: NSPoint = .zero
+    private var isTitleBarDragging = false
+
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
             window?.zoom(nil)
+            return
         }
+        dragStartMouse = NSEvent.mouseLocation
+        dragStartOrigin = window?.frame.origin ?? .zero
+        isTitleBarDragging = true
+        helperDebugLog("titleBar mouseDown start=\(dragStartMouse)")
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let window else { return }
-        var frame = window.frame
-        frame.origin.x += event.deltaX
-        frame.origin.y -= event.deltaY
-        window.setFrameOrigin(frame.origin)
+        guard let window, isTitleBarDragging else { return }
+        let now = NSEvent.mouseLocation
+        helperDebugLog("titleBar drag now=\(now)")
+        window.setFrameOrigin(NSPoint(x: dragStartOrigin.x + (now.x - dragStartMouse.x),
+                                      y: dragStartOrigin.y + (now.y - dragStartMouse.y)))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        isTitleBarDragging = false
     }
 
     override func resetCursorRects() {
@@ -795,38 +812,43 @@ final class WindowResizeHandle: NSView {
         cursor.set()
     }
 
+    private var startMouse: NSPoint = .zero
+
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
         targetWindow = window
         startFrame = window.frame
+        startMouse = NSEvent.mouseLocation
     }
 
-    /// 用每个拖拽事件的增量调整窗口，而不是记录鼠标绝对坐标：
-    /// 窗口在被拖拽过程中自身会移动/缩放，绝对坐标算法容易被上一次的 setFrame 干扰。
+    /// 以按下时的窗口 frame 与鼠标位置为基准做绝对位移：
+    /// 用增量 delta 时，合成事件（自动化测试）里 delta 恒为 0 完全不动；
+    /// 用绝对基准又不会像「逐帧累积 frame」那样被上一次 setFrame 干扰。
     override func mouseDragged(with event: NSEvent) {
         guard let window = targetWindow else { return }
-        let dx = event.deltaX
-        let dy = -event.deltaY        // AppKit 里向上为正，NSEvent.deltaY 向下为正
+        let now = NSEvent.mouseLocation
+        let dx = now.x - startMouse.x
+        let dy = now.y - startMouse.y        // 屏幕坐标，向上为正
         guard dx != 0 || dy != 0 else { return }
 
         let minSize = window.minSize.width > 0 && window.minSize.height > 0
             ? window.minSize : minimumFrameSize
-        var frame = window.frame
+        var frame = startFrame
 
         if edge.movesLeft {
-            let width = max(minSize.width, frame.width - dx)
-            frame.origin.x += frame.width - width
+            let width = max(minSize.width, startFrame.width - dx)
+            frame.origin.x = startFrame.maxX - width
             frame.size.width = width
         } else if edge.movesRight {
-            frame.size.width = max(minSize.width, frame.width + dx)
+            frame.size.width = max(minSize.width, startFrame.width + dx)
         }
 
         if edge.movesBottom {
-            let height = max(minSize.height, frame.height - dy)
-            frame.origin.y += frame.height - height
+            let height = max(minSize.height, startFrame.height - dy)
+            frame.origin.y = startFrame.maxY - height
             frame.size.height = height
         } else if edge.movesTop {
-            frame.size.height = max(minSize.height, frame.height + dy)
+            frame.size.height = max(minSize.height, startFrame.height + dy)
         }
 
         window.setFrame(frame, display: true)
@@ -1058,6 +1080,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var settings = ViewerSettings.load()
     private var cancellables = Set<AnyCancellable>()
     private var eventMonitor: Any?
+    private var hitTestMonitor: Any?
     private var notificationObservers: [NSObjectProtocol] = []
     private var settingsTimer: Timer?
     private var cropOverlay: CropOverlay?
@@ -1198,6 +1221,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .scrollWheel, .otherMouseDown]) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
             return MainActor.assumeIsolated { self.handle(event) }
+        }
+
+        if ProcessInfo.processInfo.environment["XSPACE_DEBUG_HITTEST"] != nil {
+            hitTestMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+                guard let self, let window = self.window, event.window === window,
+                      let container = window.contentView else { return event }
+                MainActor.assumeIsolated {
+                    let point = container.convert(event.locationInWindow, from: nil)
+                    let hit = container.hitTest(point)
+                    let name = hit.map { String(describing: type(of: $0)) } ?? "nil"
+                    var chain = "hit=\(name) at \(Int(point.x)),\(Int(point.y))"
+                    if let hit {
+                        chain += " frame=\(Int(hit.frame.origin.x)),\(Int(hit.frame.origin.y)) \(Int(hit.frame.width))x\(Int(hit.frame.height))"
+                    }
+                    for sub in container.subviews {
+                        chain += "\n  sub \(type(of: sub)) frame=\(Int(sub.frame.origin.x)),\(Int(sub.frame.origin.y)) \(Int(sub.frame.width))x\(Int(sub.frame.height)) hidden=\(sub.isHidden) alpha=\(sub.alphaValue)"
+                    }
+                    helperDebugLog(chain)
+                }
+                return event
+            }
         }
 
         settingsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
