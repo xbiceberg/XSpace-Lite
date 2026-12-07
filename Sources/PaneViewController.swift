@@ -2409,13 +2409,15 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         let subject = urls.count == 1
             ? urls[0].lastPathComponent
             : L("\(urls.count) 个项目")
+        let cancellation = DeleteCancellation()
         let progress = DeleteProgressWindowController(subject: subject)
+        progress.onCancel = { cancellation.cancel() }
         progress.show()
-        FileDeleter.permanentlyDelete(urls, progress: { fraction, detail in
+        FileDeleter.permanentlyDelete(urls, cancellation: cancellation, progress: { fraction, detail in
             progress.update(fraction: fraction, detail: detail)
-        }, completion: { [weak self] removed, failures in
+        }, completion: { [weak self] removed, cancelled, failures in
             DispatchQueue.main.async {
-                // 无论成功失败都先关掉进度窗口，避免它留在屏幕上
+                // 无论成功、取消还是失败，都先关掉进度窗口，避免它留在屏幕上
                 progress.finish()
                 if !failures.isEmpty {
                     Dialog.alert(title: L("删除失败"), message: failures.joined(separator: "\n"), window: self?.view.window)
@@ -2423,6 +2425,12 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
                 // 永久删除无法撤销，清掉历史避免撤销到已经不存在的中间状态
                 if removed > 0 { FileUndoStack.shared.clear() }
                 self?.refresh()
+                // 窗口已隐藏到后台时，删除结果改在状态栏提示
+                if progress.isHidden {
+                    self?.statusLabel.stringValue = cancelled
+                        ? L("已取消删除，已删除 \(removed) 个项目")
+                        : L("已删除 \(removed) 个项目")
+                }
             }
         })
     }

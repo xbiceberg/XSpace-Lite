@@ -28,26 +28,52 @@ private final class DeleteBar: NSView {
     }
 }
 
-/// 删除过程不允许用 Esc / 关闭按钮中断：中断会留下删了一半的文件夹
 private final class DeleteProgressWindow: NSWindow {
-    override func cancelOperation(_ sender: Any?) {}
+    var onEscape: (() -> Void)?
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
 }
 
-/// 删除时的进度窗口：百分比 + 进度条 + 当前处理项，完成即自行关闭。
+/// 后台删除的取消标志：UI 线程置位，删除线程逐项检查
+final class DeleteCancellation {
+    private let lock = NSLock()
+    private var flag = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return flag
+    }
+
+    func cancel() {
+        lock.lock()
+        flag = true
+        lock.unlock()
+    }
+}
+
+/// 删除时的进度窗口：百分比 + 进度条 + 当前处理项 + 取消 / 隐藏到后台。
+/// 完成或取消即自行关闭；「隐藏到后台」只隐藏窗口，删除继续在主界面之外进行。
 final class DeleteProgressWindowController: NSWindowController {
     private let subjectLabel = NSTextField(labelWithString: "")
     private let percentLabel = NSTextField(labelWithString: "0%")
     private let bar = DeleteBar()
     private let detailLabel = NSTextField(labelWithString: "")
+    private let cancelButton = NSButton()
+    private let hideButton = NSButton()
     private var closed = false
+    private(set) var isHidden = false
+
+    var onCancel: (() -> Void)?
+    var onHide: (() -> Void)?
 
     init(subject: String) {
-        let window = DeleteProgressWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 150),
+        let window = DeleteProgressWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 190),
                                           styleMask: [.titled],
                                           backing: .buffered, defer: false)
         window.title = L("正在删除")
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        window.onEscape = { [weak self] in self?.requestCancel() }
         buildUI(subject: subject)
     }
 
@@ -89,8 +115,27 @@ final class DeleteProgressWindowController: NSWindowController {
     private func closeProgress() {
         guard !closed else { return }
         closed = true
+        onCancel = nil
+        onHide = nil
         window?.orderOut(nil)
         window?.close()
+    }
+
+    private func requestCancel() {
+        guard !closed else { return }
+        onCancel?()
+        finish()
+    }
+
+    private func hideToBackground() {
+        guard !closed, !isHidden else { return }
+        isHidden = true
+        onHide?()
+        window?.orderOut(nil)
+        // 把键盘焦点还给主窗口，之后可以照常操作文件列表
+        if let main = NSApp.mainWindow, let progressWindow = window, main !== progressWindow {
+            main.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func buildUI(subject: String) {
@@ -98,31 +143,55 @@ final class DeleteProgressWindowController: NSWindowController {
 
         let titleLabel = NSTextField(labelWithString: L("正在删除"))
         titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
-        titleLabel.frame = NSRect(x: 24, y: 108, width: 300, height: 20)
+        titleLabel.frame = NSRect(x: 24, y: 148, width: 300, height: 20)
         root.addSubview(titleLabel)
 
         subjectLabel.stringValue = subject
         subjectLabel.font = .systemFont(ofSize: 11)
         subjectLabel.textColor = .secondaryLabelColor
         subjectLabel.lineBreakMode = .byTruncatingMiddle
-        subjectLabel.frame = NSRect(x: 24, y: 88, width: 300, height: 16)
+        subjectLabel.frame = NSRect(x: 24, y: 128, width: 300, height: 16)
         root.addSubview(subjectLabel)
 
         percentLabel.font = .monospacedDigitSystemFont(ofSize: 20, weight: .semibold)
         percentLabel.alignment = .right
-        percentLabel.frame = NSRect(x: 336, y: 98, width: 100, height: 26)
+        percentLabel.frame = NSRect(x: 336, y: 138, width: 100, height: 26)
         root.addSubview(percentLabel)
 
-        bar.frame = NSRect(x: 24, y: 66, width: 412, height: 8)
+        bar.frame = NSRect(x: 24, y: 106, width: 412, height: 8)
         root.addSubview(bar)
 
         detailLabel.stringValue = L("正在准备…")
         detailLabel.font = .systemFont(ofSize: 11)
         detailLabel.textColor = .secondaryLabelColor
         detailLabel.lineBreakMode = .byTruncatingMiddle
-        detailLabel.frame = NSRect(x: 24, y: 38, width: 412, height: 16)
+        detailLabel.frame = NSRect(x: 24, y: 78, width: 412, height: 16)
         root.addSubview(detailLabel)
+
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.frame = NSRect(x: 24, y: 64, width: 412, height: 1)
+        root.addSubview(separator)
+
+        cancelButton.title = L("取消")
+        cancelButton.bezelStyle = .rounded
+        cancelButton.font = .systemFont(ofSize: 11)
+        cancelButton.frame = NSRect(x: 272, y: 24, width: 70, height: 28)
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelTapped)
+        root.addSubview(cancelButton)
+
+        hideButton.title = L("隐藏到后台")
+        hideButton.bezelStyle = .rounded
+        hideButton.font = .systemFont(ofSize: 11)
+        hideButton.frame = NSRect(x: 350, y: 24, width: 86, height: 28)
+        hideButton.target = self
+        hideButton.action = #selector(hideTapped)
+        root.addSubview(hideButton)
     }
+
+    @objc private func cancelTapped() { requestCancel() }
+    @objc private func hideTapped() { hideToBackground() }
 }
 
 // MARK: - 后台删除
@@ -131,18 +200,20 @@ enum FileDeleter {
     /// 递归收集待删除条目，按路径深度降序删除，保证子项先于父目录。
     /// 全部工作都在后台线程完成，进度通过回调送到主线程。
     static func permanentlyDelete(_ urls: [URL],
+                                  cancellation: DeleteCancellation? = nil,
                                   progress: @escaping (Double, String) -> Void,
-                                  completion: @escaping (Int, [String]) -> Void) {
+                                  completion: @escaping (Int, Bool, [String]) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let plan = deletionPlan(for: urls)
             let total = plan.count
             guard total > 0 else {
-                completion(0, [])
+                completion(0, false, [])
                 return
             }
             var failures: [String] = []
             var removed = 0
             for (index, item) in plan.enumerated() {
+                if cancellation?.isCancelled == true { break }
                 do {
                     try FileManager.default.removeItem(at: item.url)
                     removed += 1
@@ -151,7 +222,7 @@ enum FileDeleter {
                 }
                 progress(Double(index + 1) / Double(total), "\(index + 1) / \(total)  \(item.display)")
             }
-            completion(removed, failures)
+            completion(removed, cancellation?.isCancelled ?? false, failures)
         }
     }
 
