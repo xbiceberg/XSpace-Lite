@@ -301,9 +301,13 @@ final class IconSettingsView: NSView {
         segmented.setWidth(96, forSegment: 2)
         segmented.selectedSegment = 0
         segmented.frame = NSRect(x: 16, y: 474, width: 300, height: 26)
+        // 设置页内容区会被 NSTabView 拉高：分类栏贴住顶部，网格区跟着向下延展，
+        // 不要把多出来的高度留成分类栏上方的一块空白。
+        segmented.autoresizingMask = [.minYMargin]
         addSubview(segmented)
 
         scrollView.frame = NSRect(x: 16, y: 100, width: 528, height: 366)
+        scrollView.autoresizingMask = [.height]
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
@@ -368,8 +372,11 @@ final class IconSettingsView: NSView {
         let columns = 4
         let cellWidth: CGFloat = 124
         let cellHeight: CGFloat = 92
-        let rows = max(1, Int(ceil(Double(exts.count + (category == 2 ? columns : 0)) / Double(columns))))
-        let gridHeight = CGFloat(rows) * cellHeight + 12
+        let rows = max(1, Int(ceil(Double(exts.count) / Double(columns))))
+        // 「自定义」页顶部只给添加按钮留 44pt；其它分类直接从 12pt 开始。
+        // 不再为添加按钮单独空出一整行，避免分类栏和第一排图标之间出现大片空白。
+        let topInset: CGFloat = category == 2 ? 44 : 12
+        let gridHeight = topInset + CGFloat(rows) * cellHeight
         grid.frame = NSRect(x: 0, y: 0, width: 528, height: gridHeight)
 
         if category == 2 {
@@ -381,11 +388,10 @@ final class IconSettingsView: NSView {
         }
 
         for (index, ext) in exts.enumerated() {
-            let slot = category == 2 ? index + columns : index
-            let col = slot % columns
-            let row = slot / columns
+            let col = index % columns
+            let row = index / columns
             let x = CGFloat(8) + CGFloat(col) * cellWidth
-            let y = CGFloat(row) * cellHeight + 38
+            let y = CGFloat(row) * cellHeight + topInset
             let origin = NSPoint(x: x, y: y)
             let cell = IconCell(frame: NSRect(origin: origin, size: NSSize(width: cellWidth - 8, height: cellHeight - 8)))
             cell.ext = ext
