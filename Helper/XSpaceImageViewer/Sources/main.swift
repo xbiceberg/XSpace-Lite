@@ -1558,17 +1558,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// 按「实际像素比例」缩放：0.25 = 25%、1.0 = 100%、2.0 = 200%。
-    /// 工具条显示的是 fitScale × zoom，所以设定百分比时要先除以当前适配比例。
+    /// 窗口同步按图片目标显示尺寸调整；zoom 在新窗口尺寸确定后再反算，
+    /// 这样工具条百分比、屏幕上的像素比例和窗口大小三者始终一致。
     private func setPixelZoom(_ percent: CGFloat) {
-        let fit = canvas.fitScaleForDisplay
-        guard fit > 0 else { return }
+        guard canvas.sourceSize.width > 0 else { return }
         modifierZoomActive = false
         oneToOneActive = false
         savedFrameBeforeOneToOne = nil
-        browser.zoom = min(40, max(0.02, percent / fit))
-        canvas.centerOnNextResize = true
-        toolbar.refresh()
-        helperDebugLog("setPixelZoom \(Int(percent * 100))% fit=\(fit) zoom=\(browser.zoom)")
+        let displayed = ViewerGeometry.displayedSize(for: canvas.sourceSize,
+                                                     rotation: browser.quarterTurn) ?? canvas.sourceSize
+        fitWindowToScreen(imageSize: displayed, pixelScale: percent)
+        helperDebugLog("setPixelZoom \(Int(percent * 100))% fit=\(canvas.fitScaleForDisplay) zoom=\(browser.zoom)")
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -1685,24 +1685,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// 打开图片后按「图片 100% 显示」所需的尺寸设置窗口：
-    /// 图片像素不再被放大超过原始大小，小图就是小窗口；只受屏幕可用区域限制。
-    private func fitWindowToScreen(imageSize: CGSize, centersWindow: Bool = false) {
+    /// 按图片显示尺寸设置窗口。默认 100%；传入 pixelScale 时按该像素比例
+    /// （如 0.25 / 1 / 2）调整窗口，并用新窗口尺寸反算 zoom，保证实际显示比例准确。
+    /// 图片像素不再被放大超过请求比例，小图就是小窗口；只受屏幕可用区域限制。
+    private func fitWindowToScreen(imageSize: CGSize,
+                                   centersWindow: Bool = false,
+                                   pixelScale: CGFloat? = nil) {
         guard let screen = window.screen, imageSize.width > 0, imageSize.height > 0 else { return }
         let visible = screen.visibleFrame
+        let scale = pixelScale ?? 1
         // scrollView 左右各留 10pt、底部 62pt 工具栏区域（见 scrollView 初始化）。
         let horizontalPadding: CGFloat = 20
         let toolbarArea: CGFloat = 62 + ViewerTitleBar.height
-        var contentWidth = imageSize.width + horizontalPadding
-        var contentHeight = imageSize.height + toolbarArea
+        var contentWidth = imageSize.width * scale + horizontalPadding
+        var contentHeight = imageSize.height * scale + toolbarArea
         let limitWidth = visible.width * 0.92
         let limitHeight = visible.height * 0.92
         if contentWidth > limitWidth || contentHeight > limitHeight {
-            let scale = min(limitWidth / contentWidth, limitHeight / contentHeight)
-            contentWidth *= scale
-            contentHeight *= scale
+            let clampScale = min(limitWidth / contentWidth, limitHeight / contentHeight)
+            contentWidth *= clampScale
+            contentHeight *= clampScale
         }
-        // 窗口自身有最小尺寸（480×360），更小的图片按最小窗口显示，图片仍保持 100%。
+        // 窗口自身有最小尺寸（480×360），更小的图片按最小窗口显示；
+        // 实际像素比例由下面的 zoom 反算保证，不受最小窗口影响。
         window.setContentSize(NSSize(width: max(contentWidth, 452), height: max(contentHeight, 332)))
         let frame = window.frame
         if centersWindow {
@@ -1718,12 +1723,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         window.contentView?.layoutSubtreeIfNeeded()
         canvas.viewportSize = scrollView.contentView.bounds.size
+        if pixelScale != nil {
+            let fit = canvas.fitScaleForDisplay
+            if fit <= 0 { return }
+            // 窗口被屏幕/最小尺寸限制时，靠 zoom 补足剩余比例，
+            // 让图片仍按请求的 25% / 75% / 100% / 200% 显示。
+            browser.zoom = min(40, max(0.02, scale / fit))
+            canvas.centerOnNextResize = true
+        }
         canvas.resizeToContent()
         canvas.needsDisplay = true
         window.displayIfNeeded()
         toolbar.centerInContainer()
         toolbar.refresh()
-        helperDebugLog("finalWindow frame=\(window.frame) viewport=\(scrollView.contentView.bounds.size) fit=\(canvas.fitScaleForDisplay)")
+        helperDebugLog("finalWindow frame=\(window.frame) viewport=\(scrollView.contentView.bounds.size) fit=\(canvas.fitScaleForDisplay) zoom=\(browser.zoom)")
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
