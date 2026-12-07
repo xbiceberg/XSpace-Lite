@@ -1675,7 +1675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             return
         }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 610),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 640),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -1686,7 +1686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         window.title = L("偏好设置")
         window.center()
 
-        let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 560, height: 610))
+        let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 560, height: 640))
         tabs.addTabViewItem(generalTabItem())
         tabs.addTabViewItem(shortcutsTabItem())
         tabs.addTabViewItem(layoutTabItem())

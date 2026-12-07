@@ -25,6 +25,11 @@ struct ImageViewerSettings: Codable {
     /// 向左/向右翻转，执行后会把旋转结果直接写回原文件。
     var rotateLeftShortcut: KeyShortcut
     var rotateRightShortcut: KeyShortcut
+    /// 固定像素比例缩放：默认 1/2/3/4 对应 25% / 75% / 100% / 200%。
+    var zoom25Shortcut: KeyShortcut
+    var zoom75Shortcut: KeyShortcut
+    var zoom100Shortcut: KeyShortcut
+    var zoom200Shortcut: KeyShortcut
     var wheelPaging: Bool
     var wheelReversed: Bool
     var middleClickFullscreen: Bool
@@ -43,6 +48,7 @@ struct ImageViewerSettings: Codable {
     enum CodingKeys: String, CodingKey {
         case deleteShortcut, previousShortcut, nextShortcut
         case rotateLeftShortcut, rotateRightShortcut
+        case zoom25Shortcut, zoom75Shortcut, zoom100Shortcut, zoom200Shortcut
         case wheelPaging, wheelReversed, middleClickFullscreen, wheelSensitivity, wheelZoomModifier
         case thumbnailCacheEnabled, clearCacheOnQuit, displayUnit, scalingQuality, hdrMode, windowFloating, cacheClearToken
     }
@@ -52,6 +58,10 @@ struct ImageViewerSettings: Codable {
          nextShortcut: KeyShortcut,
          rotateLeftShortcut: KeyShortcut = ImageViewerSettings.defaultRotateLeft,
          rotateRightShortcut: KeyShortcut = ImageViewerSettings.defaultRotateRight,
+         zoom25Shortcut: KeyShortcut = ImageViewerSettings.defaultZoom25,
+         zoom75Shortcut: KeyShortcut = ImageViewerSettings.defaultZoom75,
+         zoom100Shortcut: KeyShortcut = ImageViewerSettings.defaultZoom100,
+         zoom200Shortcut: KeyShortcut = ImageViewerSettings.defaultZoom200,
          wheelPaging: Bool,
          wheelReversed: Bool,
          middleClickFullscreen: Bool,
@@ -68,6 +78,10 @@ struct ImageViewerSettings: Codable {
         self.nextShortcut = nextShortcut
         self.rotateLeftShortcut = rotateLeftShortcut
         self.rotateRightShortcut = rotateRightShortcut
+        self.zoom25Shortcut = zoom25Shortcut
+        self.zoom75Shortcut = zoom75Shortcut
+        self.zoom100Shortcut = zoom100Shortcut
+        self.zoom200Shortcut = zoom200Shortcut
         self.wheelPaging = wheelPaging
         self.wheelReversed = wheelReversed
         self.middleClickFullscreen = middleClickFullscreen
@@ -88,6 +102,10 @@ struct ImageViewerSettings: Codable {
         nextShortcut = try c.decode(KeyShortcut.self, forKey: .nextShortcut)
         rotateLeftShortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .rotateLeftShortcut) ?? Self.defaultRotateLeft
         rotateRightShortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .rotateRightShortcut) ?? Self.defaultRotateRight
+        zoom25Shortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .zoom25Shortcut) ?? Self.defaultZoom25
+        zoom75Shortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .zoom75Shortcut) ?? Self.defaultZoom75
+        zoom100Shortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .zoom100Shortcut) ?? Self.defaultZoom100
+        zoom200Shortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .zoom200Shortcut) ?? Self.defaultZoom200
         wheelPaging = try c.decode(Bool.self, forKey: .wheelPaging)
         wheelReversed = try c.decode(Bool.self, forKey: .wheelReversed)
         middleClickFullscreen = try c.decode(Bool.self, forKey: .middleClickFullscreen)
@@ -113,6 +131,12 @@ struct ImageViewerSettings: Codable {
         modifiers: NSEvent.ModifierFlags.command.rawValue,
         keyTitle: "→"
     )
+
+    /// 固定比例缩放默认用 1 / 2 / 3 / 4（无修饰键，看图窗口里没有输入框）。
+    static let defaultZoom25 = KeyShortcut(keyCode: 18, modifiers: 0, keyTitle: "1")
+    static let defaultZoom75 = KeyShortcut(keyCode: 19, modifiers: 0, keyTitle: "2")
+    static let defaultZoom100 = KeyShortcut(keyCode: 20, modifiers: 0, keyTitle: "3")
+    static let defaultZoom200 = KeyShortcut(keyCode: 21, modifiers: 0, keyTitle: "4")
 
     static let defaults = ImageViewerSettings(
         deleteShortcut: KeyShortcut(keyCode: 51, modifiers: 0, keyTitle: "⌫"),
@@ -468,7 +492,7 @@ extension AppDelegate {
         let item = NSTabViewItem(identifier: "imageViewer")
         item.label = L("看图")
         // 内容比可视区略高：放进滚动视图，卡片之间保持统一 12pt 间距，不压缩行距。
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 580))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 610))
         let titleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
         let cardX: CGFloat = 8
         let cardW: CGFloat = 528
@@ -477,23 +501,23 @@ extension AppDelegate {
         let rowLabelX: CGFloat = 118
 
         // MARK: 文件关联
-        content.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 492, width: cardW, height: 76)))
-        let assocTitle = viewerLabel(L("文件关联"), frame: NSRect(x: labelX, y: 540, width: labelW, height: 20), alignment: .right)
+        content.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 522, width: cardW, height: 76)))
+        let assocTitle = viewerLabel(L("文件关联"), frame: NSRect(x: labelX, y: 570, width: labelW, height: 20), alignment: .right)
         assocTitle.font = titleFont
         content.addSubview(assocTitle)
         let assocDesc = viewerLabel(L("将 XSpace 设为常见图片格式的默认打开方式，双击即可看图。"),
-                                    frame: NSRect(x: rowLabelX, y: 540, width: 400, height: 20))
+                                    frame: NSRect(x: rowLabelX, y: 570, width: 400, height: 20))
         assocDesc.font = NSFont.systemFont(ofSize: 11)
         assocDesc.textColor = NSColor.secondaryLabelColor
         content.addSubview(assocDesc)
         let setDefault = NSButton(title: L("设为默认看图软件"), target: self, action: #selector(setAsDefaultImageViewer))
-        setDefault.frame = NSRect(x: rowLabelX, y: 504, width: 160, height: 28)
+        setDefault.frame = NSRect(x: rowLabelX, y: 534, width: 160, height: 28)
         setDefault.bezelStyle = .rounded
         content.addSubview(setDefault)
 
         // MARK: 快捷键
-        content.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 360, width: cardW, height: 120)))
-        let shortcutTitle = viewerLabel(L("快捷键"), frame: NSRect(x: labelX, y: 454, width: labelW, height: 20), alignment: .right)
+        content.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 360, width: cardW, height: 146)))
+        let shortcutTitle = viewerLabel(L("快捷键"), frame: NSRect(x: labelX, y: 480, width: labelW, height: 20), alignment: .right)
         shortcutTitle.font = titleFont
         content.addSubview(shortcutTitle)
 
@@ -502,11 +526,11 @@ extension AppDelegate {
         let leftColumnX: CGFloat = rowLabelX
         let rightColumnX: CGFloat = 330
         let rows: [(String, CGFloat, CGFloat, CGFloat, KeyShortcut, (inout ImageViewerSettings, KeyShortcut) -> Void)] = [
-            (L("移到废纸篓"), leftColumnX, 426, 196, defaults.deleteShortcut, { $0.deleteShortcut = $1 }),
-            (L("上一张"), leftColumnX, 400, 196, defaults.previousShortcut, { $0.previousShortcut = $1 }),
-            (L("下一张"), leftColumnX, 374, 196, defaults.nextShortcut, { $0.nextShortcut = $1 }),
-            (L("向左翻转"), rightColumnX, 426, 408, defaults.rotateLeftShortcut, { $0.rotateLeftShortcut = $1 }),
-            (L("向右翻转"), rightColumnX, 400, 408, defaults.rotateRightShortcut, { $0.rotateRightShortcut = $1 })
+            (L("移到废纸篓"), leftColumnX, 452, 196, defaults.deleteShortcut, { $0.deleteShortcut = $1 }),
+            (L("上一张"), leftColumnX, 426, 196, defaults.previousShortcut, { $0.previousShortcut = $1 }),
+            (L("下一张"), leftColumnX, 400, 196, defaults.nextShortcut, { $0.nextShortcut = $1 }),
+            (L("向左翻转"), rightColumnX, 452, 408, defaults.rotateLeftShortcut, { $0.rotateLeftShortcut = $1 }),
+            (L("向右翻转"), rightColumnX, 426, 408, defaults.rotateRightShortcut, { $0.rotateRightShortcut = $1 })
         ]
         for (name, x, y, recorderX, initial, apply) in rows {
             content.addSubview(viewerLabel(name, frame: NSRect(x: x, y: y, width: 74, height: 20)))
@@ -523,10 +547,39 @@ extension AppDelegate {
             content.addSubview(recorder)
         }
         let rotateHint = viewerLabel(L("翻转快捷键会把结果直接保存到原文件"),
-                                     frame: NSRect(x: rightColumnX, y: 374, width: 200, height: 20))
+                                     frame: NSRect(x: rightColumnX, y: 400, width: 200, height: 20))
         rotateHint.font = NSFont.systemFont(ofSize: 10)
         rotateHint.textColor = NSColor.tertiaryLabelColor
         content.addSubview(rotateHint)
+
+        // 固定比例缩放：默认 1 / 2 / 3 / 4 对应 25% / 75% / 100% / 200%，
+        // 按实际像素比例设置，不受当前窗口适配比例影响。
+        content.addSubview(viewerLabel(L("缩放"), frame: NSRect(x: leftColumnX, y: 374, width: 44, height: 20)))
+        let zoomRows: [(String, KeyShortcut, (inout ImageViewerSettings, KeyShortcut) -> Void)] = [
+            ("25%", defaults.zoom25Shortcut, { $0.zoom25Shortcut = $1 }),
+            ("75%", defaults.zoom75Shortcut, { $0.zoom75Shortcut = $1 }),
+            ("100%", defaults.zoom100Shortcut, { $0.zoom100Shortcut = $1 }),
+            ("200%", defaults.zoom200Shortcut, { $0.zoom200Shortcut = $1 })
+        ]
+        var zoomX: CGFloat = leftColumnX + 44
+        for (percent, initial, apply) in zoomRows {
+            let recorder = ViewerShortcutRecorder(frame: NSRect(x: zoomX, y: 371, width: 40, height: 26))
+            recorder.getShortcut = { initial }
+            recorder.setShortcut = { shortcut in
+                var settings = ImageViewerSettings.current
+                apply(&settings, shortcut)
+                ImageViewerSettings.save(settings)
+                recorder.getShortcut = { shortcut }
+                recorder.refresh()
+            }
+            recorder.refresh()
+            content.addSubview(recorder)
+            let percentLabel = viewerLabel(percent, frame: NSRect(x: zoomX + 44, y: 377, width: 36, height: 18))
+            percentLabel.font = NSFont.systemFont(ofSize: 11)
+            percentLabel.textColor = NSColor.secondaryLabelColor
+            content.addSubview(percentLabel)
+            zoomX += 86
+        }
 
         // MARK: 鼠标
         content.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 132, width: cardW, height: 216)))

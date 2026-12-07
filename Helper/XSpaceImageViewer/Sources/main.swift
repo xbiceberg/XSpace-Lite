@@ -38,6 +38,11 @@ struct ViewerSettings: Codable, Equatable {
     /// 向左/向右翻转，触发后直接把结果写回原文件。
     var rotateLeftShortcut: ViewerKeyShortcut
     var rotateRightShortcut: ViewerKeyShortcut
+    /// 固定像素比例缩放：默认 1/2/3/4 → 25% / 75% / 100% / 200%。
+    var zoom25Shortcut: ViewerKeyShortcut
+    var zoom75Shortcut: ViewerKeyShortcut
+    var zoom100Shortcut: ViewerKeyShortcut
+    var zoom200Shortcut: ViewerKeyShortcut
     var wheelPaging: Bool
     var wheelReversed: Bool
     var middleClickFullscreen: Bool
@@ -56,6 +61,7 @@ struct ViewerSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case deleteShortcut, previousShortcut, nextShortcut
         case rotateLeftShortcut, rotateRightShortcut
+        case zoom25Shortcut, zoom75Shortcut, zoom100Shortcut, zoom200Shortcut
         case wheelPaging, wheelReversed, middleClickFullscreen, wheelSensitivity, wheelZoomModifier
         case thumbnailCacheEnabled, clearCacheOnQuit, displayUnit, scalingQuality, hdrMode, windowFloating, cacheClearToken
     }
@@ -65,6 +71,10 @@ struct ViewerSettings: Codable, Equatable {
          nextShortcut: ViewerKeyShortcut,
          rotateLeftShortcut: ViewerKeyShortcut = ViewerSettings.defaultRotateLeft,
          rotateRightShortcut: ViewerKeyShortcut = ViewerSettings.defaultRotateRight,
+         zoom25Shortcut: ViewerKeyShortcut = ViewerSettings.defaultZoom25,
+         zoom75Shortcut: ViewerKeyShortcut = ViewerSettings.defaultZoom75,
+         zoom100Shortcut: ViewerKeyShortcut = ViewerSettings.defaultZoom100,
+         zoom200Shortcut: ViewerKeyShortcut = ViewerSettings.defaultZoom200,
          wheelPaging: Bool,
          wheelReversed: Bool,
          middleClickFullscreen: Bool,
@@ -81,6 +91,10 @@ struct ViewerSettings: Codable, Equatable {
         self.nextShortcut = nextShortcut
         self.rotateLeftShortcut = rotateLeftShortcut
         self.rotateRightShortcut = rotateRightShortcut
+        self.zoom25Shortcut = zoom25Shortcut
+        self.zoom75Shortcut = zoom75Shortcut
+        self.zoom100Shortcut = zoom100Shortcut
+        self.zoom200Shortcut = zoom200Shortcut
         self.wheelPaging = wheelPaging
         self.wheelReversed = wheelReversed
         self.middleClickFullscreen = middleClickFullscreen
@@ -101,6 +115,10 @@ struct ViewerSettings: Codable, Equatable {
         nextShortcut = try c.decode(ViewerKeyShortcut.self, forKey: .nextShortcut)
         rotateLeftShortcut = try c.decodeIfPresent(ViewerKeyShortcut.self, forKey: .rotateLeftShortcut) ?? Self.defaultRotateLeft
         rotateRightShortcut = try c.decodeIfPresent(ViewerKeyShortcut.self, forKey: .rotateRightShortcut) ?? Self.defaultRotateRight
+        zoom25Shortcut = try c.decodeIfPresent(ViewerKeyShortcut.self, forKey: .zoom25Shortcut) ?? Self.defaultZoom25
+        zoom75Shortcut = try c.decodeIfPresent(ViewerKeyShortcut.self, forKey: .zoom75Shortcut) ?? Self.defaultZoom75
+        zoom100Shortcut = try c.decodeIfPresent(ViewerKeyShortcut.self, forKey: .zoom100Shortcut) ?? Self.defaultZoom100
+        zoom200Shortcut = try c.decodeIfPresent(ViewerKeyShortcut.self, forKey: .zoom200Shortcut) ?? Self.defaultZoom200
         wheelPaging = try c.decode(Bool.self, forKey: .wheelPaging)
         wheelReversed = try c.decode(Bool.self, forKey: .wheelReversed)
         middleClickFullscreen = try c.decode(Bool.self, forKey: .middleClickFullscreen)
@@ -126,6 +144,12 @@ struct ViewerSettings: Codable, Equatable {
         modifiers: NSEvent.ModifierFlags.command.rawValue,
         keyTitle: "→"
     )
+
+    /// 与主程序设置页保持一致：1 / 2 / 3 / 4 对应 25% / 75% / 100% / 200%。
+    static let defaultZoom25 = ViewerKeyShortcut(keyCode: 18, modifiers: 0, keyTitle: "1")
+    static let defaultZoom75 = ViewerKeyShortcut(keyCode: 19, modifiers: 0, keyTitle: "2")
+    static let defaultZoom100 = ViewerKeyShortcut(keyCode: 20, modifiers: 0, keyTitle: "3")
+    static let defaultZoom200 = ViewerKeyShortcut(keyCode: 21, modifiers: 0, keyTitle: "4")
 
     static let defaults = ViewerSettings(
         deleteShortcut: ViewerKeyShortcut(keyCode: 51, modifiers: 0, keyTitle: "⌫"),
@@ -1399,6 +1423,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if settings.nextShortcut.matches(event) { browser.next(); return nil }
             if settings.rotateLeftShortcut.matches(event) { rotateAndSave(clockwise: false); return nil }
             if settings.rotateRightShortcut.matches(event) { rotateAndSave(clockwise: true); return nil }
+            // 固定比例缩放：1 / 2 / 3 / 4 → 25% / 75% / 100% / 200%
+            if settings.zoom25Shortcut.matches(event) { setPixelZoom(0.25); return nil }
+            if settings.zoom75Shortcut.matches(event) { setPixelZoom(0.75); return nil }
+            if settings.zoom100Shortcut.matches(event) { setPixelZoom(1.0); return nil }
+            if settings.zoom200Shortcut.matches(event) { setPixelZoom(2.0); return nil }
             // ↑ / ↓ 默认与 ← / → 等效翻页，不作为可录制的快捷键展示。
             if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 if event.keyCode == 126 { browser.previous(); return nil }
@@ -1526,6 +1555,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
         }
+    }
+
+    /// 按「实际像素比例」缩放：0.25 = 25%、1.0 = 100%、2.0 = 200%。
+    /// 工具条显示的是 fitScale × zoom，所以设定百分比时要先除以当前适配比例。
+    private func setPixelZoom(_ percent: CGFloat) {
+        let fit = canvas.fitScaleForDisplay
+        guard fit > 0 else { return }
+        modifierZoomActive = false
+        oneToOneActive = false
+        savedFrameBeforeOneToOne = nil
+        browser.zoom = min(40, max(0.02, percent / fit))
+        canvas.centerOnNextResize = true
+        toolbar.refresh()
+        helperDebugLog("setPixelZoom \(Int(percent * 100))% fit=\(fit) zoom=\(browser.zoom)")
     }
 
     func windowDidResize(_ notification: Notification) {
