@@ -115,6 +115,7 @@ enum Localization {
         "创建": "create",
         "创建时间：": "Creation time:",
         "删除": "Delete",
+        "正在删除": "Deleting",
         "删除失败": "Delete failed",
         "删除当前名称": "Delete current name",
         "删除当前名称#": "Delete current name#",

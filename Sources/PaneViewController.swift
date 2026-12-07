@@ -2406,22 +2406,25 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
                 : L("确定要永久删除选中的 \(urls.count) 个项目吗？此操作不可恢复。")
             guard Dialog.confirm(title: L("直接删除"), message: message, confirmTitle: L("删除"), window: view.window) else { return }
         }
-        var failures: [String] = []
-        var removed = 0
-        for url in urls {
-            do {
-                try FileManager.default.removeItem(at: url)
-                removed += 1
-            } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+        let subject = urls.count == 1
+            ? urls[0].lastPathComponent
+            : L("\(urls.count) 个项目")
+        let progress = DeleteProgressWindowController(subject: subject)
+        progress.show()
+        FileDeleter.permanentlyDelete(urls, progress: { fraction, detail in
+            progress.update(fraction: fraction, detail: detail)
+        }, completion: { [weak self] removed, failures in
+            DispatchQueue.main.async {
+                // 无论成功失败都先关掉进度窗口，避免它留在屏幕上
+                progress.finish()
+                if !failures.isEmpty {
+                    Dialog.alert(title: L("删除失败"), message: failures.joined(separator: "\n"), window: self?.view.window)
+                }
+                // 永久删除无法撤销，清掉历史避免撤销到已经不存在的中间状态
+                if removed > 0 { FileUndoStack.shared.clear() }
+                self?.refresh()
             }
-        }
-        if !failures.isEmpty {
-            Dialog.alert(title: L("删除失败"), message: failures.joined(separator: "\n"), window: view.window)
-        }
-        // 永久删除无法撤销，清掉历史避免撤销到已经不存在的中间状态
-        if removed > 0 { FileUndoStack.shared.clear() }
-        refresh()
+        })
     }
 
     @objc func openAlwaysWith(_ sender: NSMenuItem) {
