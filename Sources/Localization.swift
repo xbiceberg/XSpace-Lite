@@ -251,7 +251,7 @@ enum Localization {
         "将 # 替换为 #（#）#": "Replace # with #(#)#",
         "将 XSpace 设为常见压缩格式的默认打开方式，双击即可浏览。": "Set XSpace as the default opening method for common compression formats, and double-click to browse.",
         "将修改 # 中所有匹配文件的 Finder 图标，数量可能很多。": "Will modify the Finder icons of all matching files in # , which may be many.",
-        "将右侧功能添加到左侧即可出现在右键菜单中；拖动左侧列表可调整顺序，移除后右键菜单中不再显示。": "Add the right function to the left to appear in the right-click menu; drag the left list to adjust the order, and it will no longer appear in the right-click menu after being removed.",
+        "将右侧功能添加到左侧即可出现在右键菜单；拖动左侧列表可调整顺序，移除后不再显示。": "Add a feature on the right to the left to show it in the right-click menu; drag the left list to reorder, and removed items stay hidden.",
         "将清除 # 中匹配文件上由 XSpace 写入的自定义图标。": "Custom icons written by XSpace on matching files # will be cleared.",
         "将清除所有自定义图标设置，恢复为图标库默认样式。自定义类型也会一并删除。": "All custom icon settings will be cleared and restored to the icon library default style.",
         "将选中的 # 项解压到：": "Extract the selected # items to:",

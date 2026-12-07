@@ -243,13 +243,19 @@ final class ContextMenuSettingsView: NSView, NSTableViewDataSource, NSTableViewD
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func buildUI() {
-        addSubview(SettingCardView(frame: NSRect(x: 8, y: 60, width: 528, height: 436)))
-        let hint = NSTextField(labelWithString: L("将右侧功能添加到左侧即可出现在右键菜单中；拖动左侧列表可调整顺序，移除后右键菜单中不再显示。"))
-        hint.frame = NSRect(x: 32, y: 478, width: 500, height: 32)
+        // 设置页内容区会被 NSTabView 拉高：卡片直接撑满整页，说明文字贴住卡片顶部，
+        // 两个列表的高度跟随页面一起延展，避免多出来的高度堆成顶部一大块空白。
+        let card = SettingCardView(frame: NSRect(x: 8, y: 8, width: 528, height: 504))
+        card.autoresizingMask = [.height]
+        addSubview(card)
+
+        let hint = NSTextField(labelWithString: L("将右侧功能添加到左侧即可出现在右键菜单；拖动左侧列表可调整顺序，移除后不再显示。"))
+        hint.frame = NSRect(x: 32, y: 468, width: 500, height: 32)
         hint.font = NSFont.systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
         hint.lineBreakMode = .byWordWrapping
         hint.maximumNumberOfLines = 2
+        hint.autoresizingMask = [.minYMargin]
         addSubview(hint)
 
         addSubview(makeSectionLabel(L("已启用的菜单项"), x: 32))
@@ -260,11 +266,17 @@ final class ContextMenuSettingsView: NSView, NSTableViewDataSource, NSTableViewD
         addSubview(leftScroll)
         addSubview(rightScroll)
 
-        let add = makeButton(L("添加"), frame: NSRect(x: 256, y: 386, width: 54, height: 26), action: #selector(addItem))
-        let remove = makeButton(L("移除"), frame: NSRect(x: 256, y: 346, width: 54, height: 26), action: #selector(removeItem))
-        let up = makeButton(L("上移"), frame: NSRect(x: 256, y: 296, width: 54, height: 26), action: #selector(moveItemUp))
-        let down = makeButton(L("下移"), frame: NSRect(x: 256, y: 256, width: 54, height: 26), action: #selector(moveItemDown))
-        let reset = makeButton(L("恢复默认"), frame: NSRect(x: 32, y: 94, width: 100, height: 28), action: #selector(resetItems))
+        // 四个操作按钮落在两个列表中间的窄条里，与列表顶部对齐
+        let buttonX: CGFloat = 255
+        let buttonWidth: CGFloat = 50
+        let add = makeButton(L("添加"), frame: NSRect(x: buttonX, y: 386, width: buttonWidth, height: 26), action: #selector(addItem))
+        let remove = makeButton(L("移除"), frame: NSRect(x: buttonX, y: 346, width: buttonWidth, height: 26), action: #selector(removeItem))
+        let up = makeButton(L("上移"), frame: NSRect(x: buttonX, y: 306, width: buttonWidth, height: 26), action: #selector(moveItemUp))
+        let down = makeButton(L("下移"), frame: NSRect(x: buttonX, y: 266, width: buttonWidth, height: 26), action: #selector(moveItemDown))
+        // 「恢复默认」固定贴底
+        let reset = makeButton(L("恢复默认"), frame: NSRect(x: 32, y: 30, width: 100, height: 28), action: #selector(resetItems))
+        [add, remove, up, down].forEach { $0.autoresizingMask = [.minYMargin] }
+        reset.autoresizingMask = [.maxYMargin]
         [add, remove, up, down, reset].forEach { addSubview($0) }
 
         leftTableView.registerForDraggedTypes([.string])
@@ -275,13 +287,15 @@ final class ContextMenuSettingsView: NSView, NSTableViewDataSource, NSTableViewD
 
     private func makeSectionLabel(_ title: String, x: CGFloat) -> NSTextField {
         let label = NSTextField(labelWithString: title)
-        label.frame = NSRect(x: x, y: 450, width: 218, height: 20)
+        label.frame = NSRect(x: x, y: 434, width: 218, height: 20)
         label.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        label.autoresizingMask = [.minYMargin]
         return label
     }
 
     private func makeScrollTableView(tableView: NSTableView, x: CGFloat, tag: Int) -> NSScrollView {
-        let scroll = NSScrollView(frame: NSRect(x: x, y: 130, width: 218, height: 310))
+        let scroll = NSScrollView(frame: NSRect(x: x, y: 70, width: 218, height: 356))
+        scroll.autoresizingMask = [.height]
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .lineBorder
