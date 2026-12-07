@@ -198,6 +198,12 @@ struct L10n {
 
 // MARK: - AppKit 画布（复用 LumaView 的解码与浏览状态）
 
+/// GIF 动画帧：CGImage 不可变，可在后台解码后直接交给主线程绘制。
+private struct AnimatedFrame {
+    let image: CGImage
+    let delay: TimeInterval
+}
+
 @MainActor
 final class ImageCanvas: NSView {
     weak var browser: ImageBrowserStore?
@@ -220,6 +226,13 @@ final class ImageCanvas: NSView {
     /// queue several full-size renders on two lanes and fall behind.
     private var renderOperation: Operation?
 
+    /// GIF 动画状态：静态图片时 animatedFrames 为空。
+    private var animatedFrames: [AnimatedFrame] = []
+    private var animationIndex = 0
+    private var animationTimer: Timer?
+    /// 换图时让后台解码结果自动作废，避免旧 GIF 的帧覆盖新图。
+    private var animationToken: UUID?
+
     private var fitScale: CGFloat {
         guard sourceSize.width > 0, sourceSize.height > 0,
               viewportSize.width > 0, viewportSize.height > 0 else { return 1 }
@@ -233,6 +246,7 @@ final class ImageCanvas: NSView {
     func updateLayout() {
         guard let browser, let url = browser.selectedURL else {
             helperDebugLog("updateLayout no selectedURL")
+            stopAnimation()
             displayedImage = nil
             sourceSize = .zero
             frame = NSRect(origin: .zero, size: viewportSize)
@@ -241,6 +255,8 @@ final class ImageCanvas: NSView {
         }
         let generation = browser.selectionGeneration
         helperDebugLog("updateLayout url=\(url.lastPathComponent) gen=\(generation)")
+        // 换图/重解码时先停掉上一张 GIF 的帧播放，避免旧帧画到新图上。
+        stopAnimation()
         let request = ImageRenderRequest(url: url, maxPixelSize: 3200, selectionGeneration: generation,
                                          pageIndex: browser.pdfPageIndex)
         renderOperation?.cancel()
@@ -266,6 +282,7 @@ final class ImageCanvas: NSView {
                 self.sourceSize = image.map { ViewerGeometry.decodedSize(for: $0) ?? $0.size } ?? .zero
                 self.resizeToContent()
                 self.onImageSizeChanged?(self.sourceSize)
+                self.prepareAnimation(for: url, maxPixelSize: request.maxPixelSize, generation: generation)
                 self.needsDisplay = true
                 // 窗口不在前台时 AppKit 会把重绘推迟到窗口可见/被点击之后，
                 // 表现为「新图已经解码好但画面还是旧的」。这里同步绘制一次。
@@ -273,6 +290,97 @@ final class ImageCanvas: NSView {
             }
         }
         ImageDecodeQueue.renders.addOperation(operation)
+    }
+
+    // MARK: - GIF 动画
+
+    /// 静态图直接停掉计时器；后台解码完成后会按 token/generation 校验，
+    /// 因此连续换图时旧 GIF 的帧不会覆盖新图。
+    private func stopAnimation() {
+        animationTimer?.invalidate()
+        animationTimer = nil
+        animatedFrames.removeAll(keepingCapacity: false)
+        animationIndex = 0
+        animationToken = nil
+    }
+
+    /// 只对真正的多帧 GIF 启动播放。首帧仍由 ImageDecoder 正常解码，
+    /// 动画帧在后台准备，避免阻塞窗口加载。
+    private func prepareAnimation(for url: URL, maxPixelSize: Int, generation: Int) {
+        let token = UUID()
+        animationToken = token
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let frames = Self.decodeAnimatedFrames(for: url, maxPixelSize: maxPixelSize),
+                  !frames.isEmpty else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.animationToken == token,
+                      self.browser?.selectedURL == url,
+                      self.browser?.selectionGeneration == generation else { return }
+                self.animatedFrames = frames
+                self.animationIndex = 0
+                self.scheduleNextFrame()
+                self.needsDisplay = true
+                self.displayIfNeeded()
+                helperDebugLog("gif animation started url=\(url.lastPathComponent) frames=\(frames.count) delay0=\(frames[0].delay)")
+            }
+        }
+    }
+
+    /// 每帧按自己的延迟排一次一次性定时器，支持 GIF 里帧间隔不一致的情况。
+    private func scheduleNextFrame() {
+        animationTimer?.invalidate()
+        guard !animatedFrames.isEmpty else { return }
+        let delay = animatedFrames[animationIndex].delay
+        animationTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] timer in
+            Task { @MainActor in
+                guard let self, timer === self.animationTimer else { return }
+                self.advanceAnimation()
+            }
+        }
+    }
+
+    private func advanceAnimation() {
+        guard !animatedFrames.isEmpty else { return }
+        animationIndex = (animationIndex + 1) % animatedFrames.count
+        needsDisplay = true
+        displayIfNeeded()
+        scheduleNextFrame()
+    }
+
+    /// CGImageSource 返回的每一帧都是合成后的完整画面，直接按帧延迟播放即可。
+    nonisolated private static func decodeAnimatedFrames(for url: URL, maxPixelSize: Int) -> [AnimatedFrame]? {
+        guard url.pathExtension.lowercased() == "gif",
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let type = CGImageSourceGetType(source),
+              type == UTType.gif.identifier as CFString else { return nil }
+        let count = CGImageSourceGetCount(source)
+        guard count > 1 else { return nil }
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        var frames: [AnimatedFrame] = []
+        let frameLimit = min(count, 300)
+        frames.reserveCapacity(frameLimit)
+        var totalPixels = 0
+        let pixelBudget = 60_000_000
+        for index in 0..<frameLimit {
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+            let gifProperties = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+            let rawDelay = (gifProperties?[kCGImagePropertyGIFUnclampedDelayTime] as? NSNumber)?.doubleValue
+                ?? (gifProperties?[kCGImagePropertyGIFDelayTime] as? NSNumber)?.doubleValue
+                ?? 0.1
+            let delay = min(max(rawDelay, 0.01), 1.0)
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+                    ?? CGImageSourceCreateImageAtIndex(source, index, nil) else { continue }
+            let pixels = image.width * image.height
+            if totalPixels + pixels > pixelBudget { break }
+            totalPixels += pixels
+            frames.append(AnimatedFrame(image: image, delay: delay))
+        }
+        return frames.isEmpty ? nil : frames
     }
 
     func resizeToContent() {
@@ -393,7 +501,7 @@ final class ImageCanvas: NSView {
         super.draw(dirtyRect)
         NSColor.windowBackgroundColor.setFill()
         bounds.fill()
-        guard let image = displayedImage, sourceSize.width > 0 else { return }
+        guard sourceSize.width > 0 else { return }
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         NSGraphicsContext.current?.imageInterpolation = scalingQuality
 
@@ -404,8 +512,14 @@ final class ImageCanvas: NSView {
         context.rotate(by: angle)
         let scale = fitScale * (browser?.zoom ?? 1)
         context.scaleBy(x: scale, y: scale)
-        image.draw(in: NSRect(x: -sourceSize.width / 2, y: -sourceSize.height / 2,
-                              width: sourceSize.width, height: sourceSize.height))
+        let target = NSRect(x: -sourceSize.width / 2, y: -sourceSize.height / 2,
+                            width: sourceSize.width, height: sourceSize.height)
+        if animationIndex < animatedFrames.count {
+            // GIF 播放中：draw 用当前帧，颜色和方向与首帧完全一致。
+            context.draw(animatedFrames[animationIndex].image, in: target)
+        } else if let image = displayedImage {
+            image.draw(in: target)
+        }
         context.restoreGState()
     }
 }
