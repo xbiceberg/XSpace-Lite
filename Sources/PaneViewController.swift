@@ -2762,7 +2762,48 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
                 } else {
                     try? FileManager.default.removeItem(at: archive)
                     controller.finish(success: false)
-                    Dialog.alert(title: L("压缩失败"), message: result.stderr, window: self.view.window)
+                    if controller.isMinimized {
+                        self.statusLabel.stringValue = L("压缩失败")
+                    } else {
+                        Dialog.alert(title: L("压缩失败"), message: result.stderr, window: self.view.window)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 后台执行解压并显示进度窗口：7zz 的百分比进度、取消、最小化到后台，完成即自动关闭。
+    private func extractWithProgress(_ archive: URL, to destination: URL,
+                                     password: String = "", paths: [String]? = nil,
+                                     successMessage: String) {
+        let controller = ArchiveProgressWindowController(mode: .extract,
+                                                         subject: archive.lastPathComponent,
+                                                         itemCount: paths?.count ?? 0)
+        let task = SevenZip.ArchiveTask()
+        controller.setCancelHandler { task.cancel() }
+        controller.show()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = SevenZip.extract(archive, to: destination, password: password,
+                                          paths: paths, task: task) { fraction in
+                controller.update(fraction: fraction)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if result.ok, !task.isCancelled {
+                    controller.finish(success: true, message: successMessage)
+                    self.statusLabel.stringValue = successMessage
+                    self.refresh()
+                } else if task.isCancelled {
+                    controller.finish(success: false)
+                    self.statusLabel.stringValue = L("已取消解压")
+                } else {
+                    controller.finish(success: false)
+                    if controller.isMinimized {
+                        self.statusLabel.stringValue = L("解压失败")
+                    } else {
+                        Dialog.alert(title: L("解压失败"), message: result.stderr, window: self.view.window)
+                    }
                 }
             }
         }
@@ -2785,13 +2826,8 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         panel.onConfirm = { [weak self] destination, password in
             guard let self else { return }
             try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-            let result = SevenZip.extract(archive, to: destination, password: password)
-            if result.ok {
-                self.statusLabel.stringValue = L("已解压到：\(destination.lastPathComponent)")
-                self.refresh()
-            } else {
-                Dialog.alert(title: L("解压失败"), message: result.stderr, window: self.view.window)
-            }
+            self.extractWithProgress(archive, to: destination, password: password,
+                                     successMessage: L("已解压到：\(destination.lastPathComponent)"))
         }
         panel.run()
     }
@@ -2800,25 +2836,15 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         guard let archive = zipURLs(from: sender).first else { return }
         let base = archive.deletingPathExtension().lastPathComponent
         let destination = archive.deletingLastPathComponent().appendingPathComponent(base)
-        let result = SevenZip.extract(archive, to: destination)
-        if result.ok {
-            statusLabel.stringValue = L("已解压到：\(base)")
-            refresh()
-        } else {
-            Dialog.alert(title: L("解压失败"), message: result.stderr, window: view.window)
-        }
+        try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        extractWithProgress(archive, to: destination, successMessage: L("已解压到：\(base)"))
     }
 
     @objc private func zipExtractHere(_ sender: NSMenuItem) {
         guard let archive = zipURLs(from: sender).first else { return }
         let destination = archive.deletingLastPathComponent()
-        let result = SevenZip.extract(archive, to: destination)
-        if result.ok {
-            statusLabel.stringValue = L("已解压到当前文件夹")
-            refresh()
-        } else {
-            Dialog.alert(title: L("解压失败"), message: result.stderr, window: view.window)
-        }
+        extractWithProgress(archive, to: destination,
+                            successMessage: L("已解压到当前文件夹"))
     }
 
     // MARK: - NSTableView 数据源 / 代理

@@ -149,8 +149,8 @@ enum SevenZip {
         }
     }
 
-    /// 压缩任务句柄：可在后台线程运行，UI 线程调用 cancel() 终止 7zz。
-    final class CompressTask {
+    /// 压缩 / 解压任务句柄：可在后台线程运行，UI 线程调用 cancel() 终止 7zz。
+    final class ArchiveTask {
         private let lock = NSLock()
         private var _cancelled = false
         private var process: Process?
@@ -177,6 +177,9 @@ enum SevenZip {
         }
     }
 
+    /// 兼容旧调用点
+    typealias CompressTask = ArchiveTask
+
     /// 压缩（可带进度与取消）。
     /// 7zz 用 `-bsp1` 把百分比进度写到 stdout，这里边读边回调；
     /// 调用方应在后台线程执行，回调也发生在该线程。
@@ -184,7 +187,7 @@ enum SevenZip {
     ///   - progress: 0...1 的进度
     ///   - task: 传入后可用 cancel() 终止
     static func compress(_ urls: [URL], to archive: URL, options: CompressOptions,
-                         task: CompressTask? = nil,
+                         task: ArchiveTask? = nil,
                          progress: ((Double) -> Void)? = nil) -> RunResult {
         guard !urls.isEmpty else { return RunResult(stdout: "", stderr: L("没有要压缩的文件"), code: -1) }
         guard let tool = toolURL, FileManager.default.isExecutableFile(atPath: tool.path) else {
@@ -306,14 +309,71 @@ enum SevenZip {
 
     // MARK: - 解压
 
-    static func extract(_ archive: URL, to directory: URL, password: String = "", paths: [String]? = nil) -> RunResult {
+    /// 解压（可带进度与取消）。不传 task / progress 时走简单同步流程，行为与旧版一致。
+    /// - Parameters:
+    ///   - task: 传入后可用 cancel() 终止 7zz
+    ///   - progress: 0...1 的进度，回调发生在调用线程（应由调用方放到后台线程）
+    static func extract(_ archive: URL, to directory: URL, password: String = "", paths: [String]? = nil,
+                        task: ArchiveTask? = nil, progress: ((Double) -> Void)? = nil) -> RunResult {
         var args: [String] = ["x", "-y", "-o\(directory.path)"]
         if !password.isEmpty { args.append("-p\(password)") }
         if let paths, !paths.isEmpty {
             for path in paths { args.append("-i!\(path)") }
         }
         args.append(archive.path)
-        return run(args)
+        guard task != nil || progress != nil else { return run(args) }
+
+        guard let tool = toolURL, FileManager.default.isExecutableFile(atPath: tool.path) else {
+            return RunResult(stdout: "", stderr: L("找不到 7zz 工具"), code: -1)
+        }
+        // 进度写 stdout、关闭常规输出，避免百分比与文件清单混在一起。
+        if progress != nil { args.insert(contentsOf: ["-bsp1", "-bso0"], at: 1) }
+
+        let process = Process()
+        process.executableURL = tool
+        process.arguments = args
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        task?.attach(process)
+        do {
+            try process.run()
+        } catch {
+            return RunResult(stdout: "", stderr: error.localizedDescription, code: -1)
+        }
+
+        let errLock = NSLock()
+        var errData = Data()
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { return }
+            errLock.lock(); errData.append(chunk); errLock.unlock()
+        }
+
+        var outText = ""
+        let outHandle = outPipe.fileHandleForReading
+        while true {
+            let chunk = outHandle.availableData
+            if chunk.isEmpty { break }
+            guard let text = String(data: chunk, encoding: .utf8) else { continue }
+            outText += text
+            if outText.count > 2000 { outText = String(outText.suffix(2000)) }
+            if let progress, let percent = lastPercent(in: outText) {
+                progress(min(1, max(0, percent / 100)))
+            }
+        }
+        process.waitUntilExit()
+        errPipe.fileHandleForReading.readabilityHandler = nil
+        errLock.lock(); let finalErr = errData; errLock.unlock()
+
+        let result = RunResult(
+            stdout: outText,
+            stderr: String(data: finalErr, encoding: .utf8) ?? "",
+            code: process.terminationStatus
+        )
+        if result.ok { progress?(1) }
+        return result
     }
 
     /// 解压整个压缩包到临时目录（用于浏览窗口）

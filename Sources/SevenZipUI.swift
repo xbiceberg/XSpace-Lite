@@ -549,12 +549,26 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
         panel.prompt = L("解压到这里")
         panel.message = L("将选中的 \(paths.count) 项解压到：")
         panel.beginSheetModal(for: window!) { [weak self] response in
-            guard response == .OK, let destination = panel.url else { return }
+            guard response == .OK, let destination = panel.url, let self else { return }
+            // 与主窗口的解压一致：后台执行 + 进度窗口（可取消 / 最小化，完成自动关闭）
+            let controller = ArchiveProgressWindowController(mode: .extract,
+                                                             subject: self.archive.lastPathComponent,
+                                                             itemCount: paths.count)
+            let task = SevenZip.ArchiveTask()
+            controller.setCancelHandler { task.cancel() }
+            controller.show()
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = SevenZip.extract(self?.archive ?? URL(fileURLWithPath: ""), to: destination, paths: paths)
+                let result = SevenZip.extract(self.archive, to: destination, paths: paths,
+                                              task: task) { fraction in
+                    controller.update(fraction: fraction)
+                }
                 DispatchQueue.main.async {
+                    controller.finish(success: result.ok)
+                    guard !task.isCancelled else { return }
                     let alert = NSAlert()
                     if result.ok {
+                        // 已最小化时不弹完成提示，避免抢回焦点
+                        guard !controller.isMinimized else { return }
                         alert.messageText = L("解压完成")
                         alert.informativeText = L("已解压 \(paths.count) 项到 \(destination.path)")
                         alert.alertStyle = .informational
