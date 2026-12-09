@@ -3083,8 +3083,75 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
+    /// 压缩包浏览窗口拖出的条目：直接对源压缩包解压到目标目录，带进度窗口。
+    /// 返回 false 表示不是压缩包拖拽（或信息不全），交给普通文件复制处理。
+    private func dropFromArchiveIfNeeded(_ info: NSDraggingInfo, into destination: URL) -> Bool {
+        let pasteboard = info.draggingPasteboard
+        guard pasteboard.string(forType: SevenZip.archiveDragMarker) == "1" else { return false }
+        var entries: [(archive: URL, relative: String)] = []
+        for item in pasteboard.pasteboardItems ?? [] {
+            guard let archivePath = item.string(forType: SevenZip.archiveDragArchive),
+                  let relative = item.string(forType: SevenZip.archiveDragEntry),
+                  !relative.isEmpty else { continue }
+            entries.append((URL(fileURLWithPath: archivePath), relative))
+        }
+        guard !entries.isEmpty else { return false }
+        try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+
+        let groups = Dictionary(grouping: entries) { $0.archive }
+        let total = entries.count
+        let subject = groups.count == 1
+            ? groups.keys.first!.lastPathComponent
+            : L("\(total) 个项目")
+        let controller = ArchiveProgressWindowController(mode: .extract, subject: subject, itemCount: total)
+        let task = SevenZip.ArchiveTask()
+        controller.setCancelHandler { task.cancel() }
+        controller.show()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var allOK = true
+            var errorMessage = ""
+            var finishedGroups = 0
+            for (archive, group) in groups {
+                if task.isCancelled { break }
+                let paths = group.map(\.relative)
+                let result = SevenZip.extract(archive, to: destination, paths: paths, task: task) { fraction in
+                    controller.update(fraction: (Double(finishedGroups) + fraction) / Double(groups.count),
+                                      detail: archive.lastPathComponent)
+                }
+                if !result.ok {
+                    allOK = false
+                    errorMessage = result.stderr
+                    break
+                }
+                finishedGroups += 1
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if task.isCancelled {
+                    controller.finish(success: false)
+                    self.statusLabel.stringValue = L("已取消解压")
+                } else if allOK {
+                    let message = L("已解压 \(total) 项到 \(destination.lastPathComponent)")
+                    controller.finish(success: true, message: message)
+                    self.statusLabel.stringValue = message
+                    self.refresh()
+                } else {
+                    controller.finish(success: false)
+                    if controller.isMinimized {
+                        self.statusLabel.stringValue = L("解压失败")
+                    } else {
+                        Dialog.alert(title: L("解压失败"), message: errorMessage, window: self.view.window)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     /// 整个窗格级别的拖放处理：落到指定目录（图标视图落在文件夹上时传入该文件夹）
     func handleExternalDrop(_ info: NSDraggingInfo, into destination: URL) -> Bool {
+        if dropFromArchiveIfNeeded(info, into: destination) { return true }
         let pasteboard = info.draggingPasteboard
         let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
         guard !urls.isEmpty else { return false }
@@ -3104,6 +3171,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         if row >= 0, row < displayedItems.count, displayedItems[row].isDirectory {
             destination = displayedItems[row].url
         }
+        if dropFromArchiveIfNeeded(info, into: destination) { return true }
         // 从压缩包浏览窗口拖出的条目来自临时目录：一律复制，不能“移动”掉，否则无法继续拖放。
         let fromArchive = pasteboard.string(forType: SevenZip.archiveDragMarker) == "1"
         let moving = !fromArchive && !NSEvent.modifierFlags.contains(.option)
@@ -3288,6 +3356,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         if dropOperation == .on, indexPath.item < displayedItems.count, displayedItems[indexPath.item].isDirectory {
             destination = displayedItems[indexPath.item].url
         }
+        if dropFromArchiveIfNeeded(draggingInfo, into: destination) { return true }
         let fromArchive = draggingInfo.draggingPasteboard.string(forType: SevenZip.archiveDragMarker) == "1"
         let results = FileOperations.copyItems(urls, into: destination,
                                                move: !fromArchive && !NSEvent.modifierFlags.contains(.option))

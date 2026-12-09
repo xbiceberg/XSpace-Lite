@@ -639,8 +639,15 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
     /// 附加私有标记后，XSpace 主窗口知道这是从压缩包拖出的，强制按“复制”处理。
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
         guard row < items.count else { return nil }
-        return FinderDragItem(items[row].url,
-                              marker: (SevenZip.archiveDragMarker, "1"))
+        let item = items[row]
+        // 包内相对路径（7z 的 -i! 匹配用），与 extractSelectedTo 的算法保持一致
+        let relative = item.url.path.replacingOccurrences(of: tempRoot.path + "/", with: "")
+        return FinderDragItem(item.url,
+                              marker: (SevenZip.archiveDragMarker, "1"),
+                              extras: [
+                                SevenZip.archiveDragArchive: archive.path,
+                                SevenZip.archiveDragEntry: relative,
+                              ])
     }
 
     func windowWillClose(_ notification: Notification) {

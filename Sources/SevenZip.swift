@@ -10,6 +10,9 @@ enum SevenZip {
     /// 压缩包浏览窗口拖出的条目带这个标记，XSpace 主窗口据此强制“复制”而非“移动”，
     /// 避免把浏览用的临时文件搬走后无法继续拖放。
     static let archiveDragMarker = NSPasteboard.PasteboardType("com.xspace.archivebrowser.drag")
+    /// 拖拽项额外的来源信息：原始压缩包路径 + 条目在包内的相对路径
+    static let archiveDragArchive = NSPasteboard.PasteboardType("com.xspace.archivebrowser.archive")
+    static let archiveDragEntry = NSPasteboard.PasteboardType("com.xspace.archivebrowser.entry")
 
     static let supportedExtensions: Set<String> = [
         "7z", "zip", "zipx", "rar", "tar", "gz", "tgz", "bz2", "tbz2",

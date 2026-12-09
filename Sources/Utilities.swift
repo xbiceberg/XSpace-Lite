@@ -2122,10 +2122,15 @@ enum FileOperations {
 final class FinderDragItem: NSObject, NSPasteboardWriting {
     private let url: URL
     private let marker: (type: NSPasteboard.PasteboardType, value: String)?
+    /// 附加的自定义字符串类型（如压缩包来源、包内相对路径），仅本 App 内部读取。
+    private let extras: [NSPasteboard.PasteboardType: String]
 
-    init(_ url: URL, marker: (type: NSPasteboard.PasteboardType, value: String)? = nil) {
+    init(_ url: URL,
+         marker: (type: NSPasteboard.PasteboardType, value: String)? = nil,
+         extras: [NSPasteboard.PasteboardType: String] = [:]) {
         self.url = url
         self.marker = marker
+        self.extras = extras
     }
 
     func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
@@ -2133,11 +2138,15 @@ final class FinderDragItem: NSObject, NSPasteboardWriting {
         if let marker, !types.contains(marker.type) {
             types.append(marker.type)
         }
+        for type in extras.keys where !types.contains(type) {
+            types.append(type)
+        }
         return types
     }
 
     func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
         if let marker, type == marker.type { return marker.value }
+        if let extra = extras[type] { return extra }
         return (url as NSURL).pasteboardPropertyList(forType: type)
     }
 }
