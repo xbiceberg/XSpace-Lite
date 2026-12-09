@@ -13,6 +13,29 @@ enum SevenZip {
     /// 拖拽项额外的来源信息：原始压缩包路径 + 条目在包内的相对路径
     static let archiveDragArchive = NSPasteboard.PasteboardType("com.xspace.archivebrowser.archive")
     static let archiveDragEntry = NSPasteboard.PasteboardType("com.xspace.archivebrowser.entry")
+    /// 已接管的拖拽 changeCount。拖动源在 endedAt 里据此避免重复解压；
+    /// 不在拖拽过程中改写剪贴板，以免影响 AppKit 的拖放流程。
+    private static let handledLock = NSLock()
+    private static var handledDragChangeCounts: Set<Int> = []
+
+    static func markArchiveDragHandled(_ pasteboard: NSPasteboard) {
+        let count = pasteboard.changeCount
+        handledLock.lock()
+        handledDragChangeCounts.insert(count)
+        // 只保留最近若干次，避免长期运行后无限增长
+        if handledDragChangeCounts.count > 32,
+           let oldest = handledDragChangeCounts.min() {
+            handledDragChangeCounts.remove(oldest)
+        }
+        handledLock.unlock()
+    }
+
+    static func isArchiveDragHandled(_ pasteboard: NSPasteboard) -> Bool {
+        let count = pasteboard.changeCount
+        handledLock.lock()
+        defer { handledLock.unlock() }
+        return handledDragChangeCounts.contains(count)
+    }
 
     static let supportedExtensions: Set<String> = [
         "7z", "zip", "zipx", "rar", "tar", "gz", "tgz", "bz2", "tbz2",

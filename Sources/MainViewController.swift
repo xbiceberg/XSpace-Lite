@@ -472,6 +472,21 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
         return nil
     }
 
+    /// 压缩包浏览窗口作为拖动源时，按屏幕坐标找松手位置所属的主窗格。
+    /// url 为落点文件夹；落在空白处时为 nil，调用方用该窗格当前目录。
+    static func dropTargetForArchiveDrag(at screenPoint: NSPoint) -> (pane: PaneViewController, url: URL?)? {
+        for window in NSApp.windows {
+            guard let main = window.contentViewController as? MainViewController else { continue }
+            let windowPoint = window.convertPoint(fromScreen: screenPoint)
+            for candidate in main.panes where candidate.view.window === window {
+                let local = candidate.view.convert(windowPoint, from: nil)
+                guard candidate.view.bounds.contains(local) else { continue }
+                return (candidate, candidate.folderURLAtWindowPoint(windowPoint))
+            }
+        }
+        return nil
+    }
+
     func sidebar(_ sidebar: SidebarViewController, didSelect url: URL) {
         activePane.navigate(to: url)
         activePane.activate()

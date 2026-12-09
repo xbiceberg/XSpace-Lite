@@ -340,6 +340,8 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
     private var rootURL: URL
     private var currentURL: URL
     private var items: [ArchiveEntryItem] = []
+    /// 本次从浏览窗口拖出的条目，拖动结束时用于兜底完成解压
+    private var draggingEntries: [(archive: URL, relative: String)] = []
     private var tableView: NSTableView!
     private var pathLabel: NSTextField!
     private var escapeMonitor: Any?
@@ -648,6 +650,48 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
                                 SevenZip.archiveDragArchive: archive.path,
                                 SevenZip.archiveDragEntry: relative,
                               ])
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                   willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
+        draggingEntries = rowIndexes.compactMap { row in
+            guard row < items.count else { return nil }
+            let relative = items[row].url.path.replacingOccurrences(of: tempRoot.path + "/", with: "")
+            guard !relative.isEmpty else { return nil }
+            return (archive, relative)
+        }
+    }
+
+    /// 浏览窗口是浮动窗口，落到主窗格时 AppKit 偶尔不派发 performDragOperation。
+    /// 拖动源在结束时按松手坐标补做一次；已由目标窗格接管时直接跳过，避免重复解压。
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                   endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        defer { draggingEntries = [] }
+        guard let target = MainViewController.dropTargetForArchiveDrag(at: screenPoint) else { return }
+
+        let dragPasteboard = NSPasteboard(name: .drag)
+        if dragPasteboard.string(forType: SevenZip.archiveDragMarker) == "1",
+           !SevenZip.isArchiveDragHandled(dragPasteboard) {
+            target.pane.dropArchiveEntries(from: dragPasteboard,
+                                           into: target.url ?? target.pane.currentURL)
+            return
+        }
+
+        // 拖拽结束后系统可能已清空粘贴板，用拖动开始时记下的条目重建一份。
+        guard !draggingEntries.isEmpty, !SevenZip.isArchiveDragHandled(dragPasteboard) else { return }
+        let pasteboard = NSPasteboard.withUniqueName()
+        pasteboard.clearContents()
+        let writers: [FinderDragItem] = draggingEntries.map { entry in
+            FinderDragItem(URL(fileURLWithPath: tempRoot.path + "/" + entry.relative),
+                           marker: (SevenZip.archiveDragMarker, "1"),
+                           extras: [
+                            SevenZip.archiveDragArchive: entry.archive.path,
+                            SevenZip.archiveDragEntry: entry.relative,
+                           ])
+        }
+        guard pasteboard.writeObjects(writers) else { return }
+        target.pane.dropArchiveEntries(from: pasteboard,
+                                       into: target.url ?? target.pane.currentURL)
     }
 
     func windowWillClose(_ notification: Notification) {

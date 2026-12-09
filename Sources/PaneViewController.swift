@@ -3086,8 +3086,15 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     /// 压缩包浏览窗口拖出的条目：直接对源压缩包解压到目标目录，带进度窗口。
     /// 返回 false 表示不是压缩包拖拽（或信息不全），交给普通文件复制处理。
     private func dropFromArchiveIfNeeded(_ info: NSDraggingInfo, into destination: URL) -> Bool {
-        let pasteboard = info.draggingPasteboard
+        dropArchiveEntries(from: info.draggingPasteboard, into: destination)
+    }
+
+    /// 供压缩包浏览窗口在拖动结束时兜底调用：AppKit 偶发不派发落点回调时，
+    /// 由拖动源按松手坐标找到目标窗格后直接走同一条解压流程。
+    @discardableResult
+    func dropArchiveEntries(from pasteboard: NSPasteboard, into destination: URL) -> Bool {
         guard pasteboard.string(forType: SevenZip.archiveDragMarker) == "1" else { return false }
+        guard !SevenZip.isArchiveDragHandled(pasteboard) else { return true }
         var entries: [(archive: URL, relative: String)] = []
         for item in pasteboard.pasteboardItems ?? [] {
             guard let archivePath = item.string(forType: SevenZip.archiveDragArchive),
@@ -3096,6 +3103,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             entries.append((URL(fileURLWithPath: archivePath), relative))
         }
         guard !entries.isEmpty else { return false }
+        SevenZip.markArchiveDragHandled(pasteboard)
         try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
 
         let groups = Dictionary(grouping: entries) { $0.archive }
