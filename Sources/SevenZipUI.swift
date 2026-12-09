@@ -504,6 +504,22 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
         }
     }
 
+    /// 条目在压缩包内的相对路径。
+    /// 不能直接用 `url.path.replacingOccurrences(of: tempRoot.path + "/", ...)`：
+    /// NSTemporaryDirectory 是 /var/folders/...，contentsOfDirectory 返回的却是
+    /// /private/var/folders/...，字符串替换会得到 "/private瑞克..." 这种错误路径，
+    /// 7-Zip 的 -i! 匹配不到任何条目，于是进度条一闪就失败。
+    private func relativePath(for url: URL) -> String {
+        let root = tempRoot.resolvingSymlinksInPath().path
+        let full = url.resolvingSymlinksInPath().path
+        if full == root { return "" }
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        if full.hasPrefix(prefix) {
+            return String(full.dropFirst(prefix.count))
+        }
+        return url.lastPathComponent
+    }
+
     private func navigate(to url: URL) {
         currentURL = url
         let fm = FileManager.default
@@ -512,7 +528,7 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
             if a.isDirectory != b.isDirectory { return a.isDirectory }
             return NameSort.less(a.displayName, b.displayName)
         }
-        let relative = url.path.replacingOccurrences(of: tempRoot.path, with: "")
+        let relative = relativePath(for: url)
         pathLabel.stringValue = relative.isEmpty ? L("压缩包根目录") : L("压缩包根目录\(relative)")
         tableView.reloadData()
     }
@@ -539,7 +555,7 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
         var paths: [String] = []
         for row in rows {
             guard row < items.count else { continue }
-            let relative = items[row].url.path.replacingOccurrences(of: tempRoot.path + "/", with: "")
+            let relative = relativePath(for: items[row].url)
             if !relative.isEmpty { paths.append(relative) }
         }
         guard !paths.isEmpty else { return }
@@ -643,7 +659,7 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
         guard row < items.count else { return nil }
         let item = items[row]
         // 包内相对路径（7z 的 -i! 匹配用），与 extractSelectedTo 的算法保持一致
-        let relative = item.url.path.replacingOccurrences(of: tempRoot.path + "/", with: "")
+        let relative = relativePath(for: item.url)
         return FinderDragItem(item.url,
                               marker: (SevenZip.archiveDragMarker, "1"),
                               extras: [
@@ -656,7 +672,7 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
                    willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
         draggingEntries = rowIndexes.compactMap { row in
             guard row < items.count else { return nil }
-            let relative = items[row].url.path.replacingOccurrences(of: tempRoot.path + "/", with: "")
+            let relative = relativePath(for: items[row].url)
             guard !relative.isEmpty else { return nil }
             return (archive, relative)
         }
