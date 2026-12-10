@@ -554,10 +554,9 @@ final class ViewerToolbar: NSView {
     private let fit = symbolButton("aspectratio", tooltip: "1:1 显示 / 适配窗口", target: nil, action: #selector(fitAction))
     private let previous = symbolButton("chevron.left", tooltip: "上一张", target: nil, action: #selector(previousAction))
     private let next = symbolButton("chevron.right", tooltip: "下一张", target: nil, action: #selector(nextAction))
-    // 图标保持不变，但两个按钮的功能按用户要求对调：
-    // 左边（rotate.left 图标）向右翻转，右边（rotate.right 图标）向左翻转。
-    private let rotateLeft = symbolButton("rotate.left", tooltip: "向右翻转 90° 并覆盖保存到原文件", target: nil, action: #selector(rotateLeftAction))
-    private let rotateRight = symbolButton("rotate.right", tooltip: "向左翻转 90° 并覆盖保存到原文件", target: nil, action: #selector(rotateRightAction))
+    // 图标与翻转方向保持一致：左边（rotate.left 图标）向左翻转，右边（rotate.right 图标）向右翻转。
+    private let rotateLeft = symbolButton("rotate.left", tooltip: "向左翻转 90° 并覆盖保存到原文件", target: nil, action: #selector(rotateLeftAction))
+    private let rotateRight = symbolButton("rotate.right", tooltip: "向右翻转 90° 并覆盖保存到原文件", target: nil, action: #selector(rotateRightAction))
     private let crop = symbolButton("crop", tooltip: "裁剪图片", target: nil, action: #selector(cropAction))
     private let separator1 = NSView()
     private let separator2 = NSView()
@@ -669,8 +668,8 @@ final class ViewerToolbar: NSView {
     }
     @objc private func previousAction() { browser?.previous(); refresh() }
     @objc private func nextAction() { browser?.next(); refresh() }
-    @objc private func rotateLeftAction() { onRotate?(true); refresh() }
-    @objc private func rotateRightAction() { onRotate?(false); refresh() }
+    @objc private func rotateLeftAction() { onRotate?(false); refresh() }
+    @objc private func rotateRightAction() { onRotate?(true); refresh() }
     @objc private func cropAction() { onCrop?() }
 }
 
