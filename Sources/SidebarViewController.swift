@@ -484,18 +484,23 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard !urls.isEmpty else { return false }
 
         if isTrashRow(entry) {
-            FileOperations.trashItems(urls)
-        } else {
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
-                  isDirectory.boolValue else { return false }
-            // 已经在目标目录里的文件不再搬一次，避免出现「xxx (2)」副本
-            let moving = !NSEvent.modifierFlags.contains(.option)
-            let incoming = moving ? urls.filter {
-                $0.deletingLastPathComponent().standardizedFileURL.path != url.standardizedFileURL.path
-            } : urls
-            guard !incoming.isEmpty else { return true }
-            _ = FileOperations.copyItems(incoming, into: url, move: moving)
+            FileOperations.trashItems(urls) { [weak self] in
+                guard let self else { return }
+                self.delegate?.sidebarDidDropFiles(self)
+            }
+            return true
+        }
+
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return false }
+        // 已经在目标目录里的文件不再搬一次，避免出现「xxx (2)」副本
+        let moving = !NSEvent.modifierFlags.contains(.option)
+        let incoming = moving ? urls.filter {
+            $0.deletingLastPathComponent().standardizedFileURL.path != url.standardizedFileURL.path
+        } : urls
+        if !incoming.isEmpty {
+            FileOperations.copyItems(incoming, into: url, move: moving)
         }
         delegate?.sidebarDidDropFiles(self)
         return true

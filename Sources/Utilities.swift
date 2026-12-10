@@ -1888,13 +1888,12 @@ enum FileOperations {
         let destination: URL
         let deduplicate: Bool
         let overwrite: Bool
-        let size: Int64
     }
 
-    /// 是否值得显示进度窗口：总量 >= 4MB 才弹（小文件瞬时完成，弹窗反而打扰）
-    private static let progressThreshold: Int64 = 4 * 1024 * 1024
     /// 单个小文件（非文件夹）的复制/移动：50MB 以内静默执行，不弹进度窗
     private static let smallFileThreshold: Int64 = 50 * 1024 * 1024
+    /// 总量小于 4MB 的纯文件批次也静默执行
+    private static let progressThreshold: Int64 = 4 * 1024 * 1024
 
     /// 真正的文件夹；.app 等包按单个文件看待（与列表/图标里的显示一致）
     private static func isPlainFolder(_ url: URL) -> Bool {
@@ -1902,11 +1901,14 @@ enum FileOperations {
         return values?.isDirectory == true && values?.isPackage != true
     }
 
-    static func copyItems(_ urls: [URL], into directory: URL, move: Bool = false, replace: Bool = false) -> [URL] {
+    /// 异步复制/移动：主线程只做冲突决策，字节搬运全部放到后台，
+    /// 不再跑嵌套 runloop，因此任务进行中主界面可以继续操作。
+    static func copyItems(_ urls: [URL], into directory: URL, move: Bool = false, replace: Bool = false,
+                          completion: @escaping ([URL]) -> Void = { _ in }) {
         // 只读卷上的文件不能移动，整批降级为复制，避免“操作不允许”报错
         let effectiveMove = move && !urls.contains { isOnReadOnlyVolume($0) }
 
-        // ===== 阶段 1：主线程完成所有冲突决策，生成执行计划 =====
+        // ===== 阶段 1：主线程完成所有冲突决策，生成执行计划（不统计大小、不搬字节）=====
         var plans: [CopyPlan] = []
         for url in urls {
             let desired = directory.appendingPathComponent(url.lastPathComponent)
@@ -1928,26 +1930,32 @@ enum FileOperations {
                 destination = uniqueURL(for: destination)
             }
             if skip { continue }
-            // 去重项不搬运字节，大小为 0
-            let size = deduplicate ? 0 : recursiveSize(of: url)
             plans.append(CopyPlan(source: url, destination: destination,
-                                  deduplicate: deduplicate, overwrite: overwrite, size: size))
+                                  deduplicate: deduplicate, overwrite: overwrite))
         }
+        guard !plans.isEmpty else { completion([]); return }
 
-        let totalBytes = plans.reduce(Int64(0)) { $0 + $1.size }
         // 同卷、非 SMB 的文件移动是目录项 rename，不搬运字节：无论单文件/多文件、无论多大都静默。
         // 文件夹移动仍保留进度窗（用户要求文件夹除外）。
-        let isInstantMove = effectiveMove && !plans.isEmpty &&
+        let isInstantMove = effectiveMove &&
             plans.allSatisfy { plan in
                 !isPlainFolder(plan.source) &&
                 !isSMBPath(plan.source) && !isSMBPath(plan.destination) &&
                 sameVolume(plan.source, plan.destination.deletingLastPathComponent())
             }
         // 单个小文件（非文件夹）的复制/移动，即使跨卷也很快，同样静默执行。
-        let isSingleSmallFile = plans.count == 1 && totalBytes <= smallFileThreshold &&
+        // 只有单文件才在主线程取一次属性；目录大小留给后台统计。
+        let singleSize = plans.count == 1 ? recursiveSize(of: plans[0].source) : 0
+        let isSingleSmallFile = plans.count == 1 && singleSize <= smallFileThreshold &&
             !isPlainFolder(plans[0].source)
-        let showProgress = !isInstantMove && !isSingleSmallFile &&
-            totalBytes >= progressThreshold && !plans.isEmpty
+        // 少量纯文件用属性大小快速判断，避免复制两个小文件也弹进度窗；
+        // 大量条目或含文件夹时直接显示进度，目录大小交给后台统计。
+        let quickTotal: Int64 = plans.count <= 32 ? plans.reduce(Int64(0)) { sum, plan in
+            if isPlainFolder(plan.source) { return sum + smallFileThreshold + 1 }
+            let size = (try? FileManager.default.attributesOfItem(atPath: plan.source.path)[.size] as? NSNumber)?.int64Value ?? 0
+            return sum + size
+        } : smallFileThreshold + 1
+        let showProgress = !isInstantMove && !isSingleSmallFile && quickTotal >= progressThreshold
 
         var results: [URL] = []
         var pairs: [(source: URL, destination: URL)] = []
@@ -1982,111 +1990,104 @@ enum FileOperations {
             }
         }
 
+        // 收尾只在主线程执行：弹错误、记撤销、回调刷新界面
+        func finishOnMain() {
+            if !Thread.isMainThread {
+                DispatchQueue.main.async(execute: finishOnMain)
+                return
+            }
+            if !failures.isEmpty {
+                Dialog.alert(title: L("操作失败"), message: failures.joined(separator: "\n"))
+            }
+            let total = pairs.count + identicalDedup.count
+            if total > 0 {
+                let verb = effectiveMove ? L("移动") : L("复制")
+                FileUndoStack.shared.record(L("\(verb) \(total) 个项目")) {
+                    for pair in pairs.reversed() {
+                        if effectiveMove {
+                            _ = UndoIO.move(pair.destination, to: pair.source)
+                        } else {
+                            _ = UndoIO.remove(pair.destination)
+                        }
+                    }
+                    for pair in identicalDedup.reversed() {
+                        guard !FileManager.default.fileExists(atPath: pair.source.path),
+                              FileManager.default.fileExists(atPath: pair.kept.path) else { continue }
+                        try? FileManager.default.copyItem(at: pair.kept, to: pair.source)
+                    }
+                }
+            }
+            completion(results)
+        }
+
         if showProgress {
-            // ===== 阶段 2a：带进度窗口（后台搬运 + 嵌套 runloop 保持 UI 响应）=====
+            // ===== 阶段 2a：后台搬运，进度窗靠自己的定时器刷新；主线程完全空闲 =====
             let state = CopyProgressState()
             let sourceLabel = plans.first?.source.deletingLastPathComponent().lastPathComponent ?? L("项目")
-            let controller = CopyProgressWindowController(state: state, totalBytes: totalBytes,
+            let controller = CopyProgressWindowController(state: state, totalBytes: singleSize,
                                                           source: sourceLabel,
                                                           destination: directory.lastPathComponent,
                                                           move: effectiveMove, itemCount: plans.count)
             controller.show()
-            // 后台线程只写状态，主线程轮询完成标志。
-            // 注意：嵌套 runloop 里 DispatchQueue.main 的 block 不会被派发，
-            // 所以不能用 main.async 通知「复制结束」，否则外层循环永远退不出去。
-            let doneLock = NSLock()
-            var copyDone = false
-            var copyCancelled = false
             DispatchQueue.global(qos: .userInitiated).async {
+                // 目录大小在后台统计，避免大量文件时主线程卡在准备阶段
+                var total: Int64 = 0
+                for plan in plans {
+                    total += recursiveSize(of: plan.source)
+                }
+                controller.setTotalBytes(total)
                 var cancelled = false
                 for (index, plan) in plans.enumerated() {
                     if state.isCancelled { cancelled = true; break }
                     state.setCurrentFile(plan.source.lastPathComponent, index: index)
                     if !execute(plan, state: state) { cancelled = true; break }
                 }
-                doneLock.lock()
-                copyCancelled = cancelled
-                copyDone = true
-                doneLock.unlock()
-            }
-            // 主线程跑嵌套 runloop：进度刷新、暂停、取消都能响应
-            let deadline = Date().addingTimeInterval(3600)
-            var timedOut = false
-            while true {
-                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-                doneLock.lock()
-                let done = copyDone
-                doneLock.unlock()
-                if done { break }
-                if Date() > deadline {
-                    // 超时兜底：取消并关窗，避免主线程永远卡在这里
-                    state.cancel()
-                    timedOut = true
-                    break
+                DispatchQueue.main.async {
+                    controller.finish(success: !cancelled)
+                    finishOnMain()
                 }
             }
-            doneLock.lock()
-            let wasCancelled = copyCancelled
-            doneLock.unlock()
-            // 完成/取消后由窗口自己延时关闭
-            controller.finish(success: !wasCancelled && !timedOut)
         } else {
-            // ===== 阶段 2b：小文件直接在主线程执行（保持原行为）=====
-            for plan in plans {
-                _ = execute(plan, state: nil)
+            // ===== 阶段 2b：瞬时操作也放后台，完成后回主线程刷新 =====
+            DispatchQueue.global(qos: .userInitiated).async {
+                for plan in plans {
+                    _ = execute(plan, state: nil)
+                }
+                finishOnMain()
             }
         }
-
-        if !failures.isEmpty {
-            Dialog.alert(title: L("操作失败"), message: failures.joined(separator: "\n"))
-        }
-
-        // ===== 阶段 3：撤销记录 =====
-        let total = pairs.count + identicalDedup.count
-        if total > 0 {
-            let verb = effectiveMove ? L("移动") : L("复制")
-            FileUndoStack.shared.record(L("\(verb) \(total) 个项目")) {
-                for pair in pairs.reversed() {
-                    if effectiveMove {
-                        _ = UndoIO.move(pair.destination, to: pair.source)
-                    } else {
-                        _ = UndoIO.remove(pair.destination)
-                    }
-                }
-                for pair in identicalDedup.reversed() {
-                    guard !FileManager.default.fileExists(atPath: pair.source.path),
-                          FileManager.default.fileExists(atPath: pair.kept.path) else { continue }
-                    try? FileManager.default.copyItem(at: pair.kept, to: pair.source)
-                }
-            }
-        }
-        return results
     }
 
-    static func trashItems(_ urls: [URL]) {
-        var failures: [String] = []
-        var pairs: [(trashed: URL, source: URL)] = []
-        for url in urls {
-            do {
-                if #available(macOS 10.15, *) {
-                    var resulting: NSURL?
-                    try FileManager.default.trashItem(at: url, resultingItemURL: &resulting)
-                    if let trashed = resulting as URL? { pairs.append((trashed, url)) }
-                } else {
-                    try FileManager.default.removeItem(at: url)
+    /// 异步移到废纸篓：大量文件时不再阻塞主界面。
+    static func trashItems(_ urls: [URL], completion: @escaping () -> Void = {}) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failures: [String] = []
+            var pairs: [(trashed: URL, source: URL)] = []
+            for url in urls {
+                do {
+                    if #available(macOS 10.15, *) {
+                        var resulting: NSURL?
+                        try FileManager.default.trashItem(at: url, resultingItemURL: &resulting)
+                        if let trashed = resulting as URL? { pairs.append((trashed, url)) }
+                    } else {
+                        try FileManager.default.removeItem(at: url)
+                    }
+                } catch {
+                    failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
                 }
-            } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
             }
-        }
-        if !failures.isEmpty {
-            Dialog.alert(title: L("无法移到废纸篓"), message: failures.joined(separator: "\n"))
-        }
-        if !pairs.isEmpty {
-            FileUndoStack.shared.record(L("移到废纸篓 \(pairs.count) 个项目")) {
-                for pair in pairs.reversed() {
-                    _ = UndoIO.move(pair.trashed, to: pair.source)
+            DispatchQueue.main.async {
+                if !failures.isEmpty {
+                    Dialog.alert(title: L("无法移到废纸篓"), message: failures.joined(separator: "\n"))
                 }
+                if !pairs.isEmpty {
+                    FileUndoStack.shared.record(L("移到废纸篓 \(pairs.count) 个项目")) {
+                        for pair in pairs.reversed() {
+                            _ = UndoIO.move(pair.trashed, to: pair.source)
+                        }
+                    }
+                }
+                completion()
             }
         }
     }

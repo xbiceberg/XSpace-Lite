@@ -2370,13 +2370,17 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             Dialog.alert(title: L("无法粘贴"), message: L("剪贴板中没有文件。"), window: view.window)
             return
         }
-        let result = FileOperations.copyItems(urls, into: currentURL, move: move)
+        FileOperations.copyItems(urls, into: currentURL, move: move) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refresh()
+                result.first.map { self.select(url: $0) }
+            }
+        }
         if move {
             pasteboard.clearContents()
             FileClipboard.shared.urls = []
         }
-        refresh()
-        result.first.map { select(url: $0) }
     }
 
     @objc func trashSelected() {
@@ -2398,8 +2402,9 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
                 : L("确定要将选中的 \(urls.count) 个项目移到废纸篓吗？")
             guard Dialog.confirm(title: L("移到废纸篓"), message: message, confirmTitle: L("移到废纸篓"), window: view.window) else { return }
         }
-        FileOperations.trashItems(urls)
-        refresh()
+        FileOperations.trashItems(urls) { [weak self] in
+            DispatchQueue.main.async { self?.refresh() }
+        }
     }
 
     @objc func deleteSelectedPermanently() {
@@ -3175,11 +3180,14 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
         guard !urls.isEmpty else { return false }
         let fromArchive = pasteboard.string(forType: SevenZip.archiveDragMarker) == "1"
-        let results = FileOperations.copyItems(urls, into: destination,
-                                               move: !fromArchive && !NSEvent.modifierFlags.contains(.option))
-        refresh()
-        results.first.map { select(url: $0) }
-        return !results.isEmpty
+        FileOperations.copyItems(urls, into: destination,
+                                 move: !fromArchive && !NSEvent.modifierFlags.contains(.option)) { [weak self] results in
+            DispatchQueue.main.async {
+                self?.refresh()
+                results.first.map { self?.select(url: $0) }
+            }
+        }
+        return true
     }
 
     private func performDrop(info: NSDraggingInfo, row: Int) -> Bool {
@@ -3194,10 +3202,13 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         // 从压缩包浏览窗口拖出的条目来自临时目录：一律复制，不能“移动”掉，否则无法继续拖放。
         let fromArchive = pasteboard.string(forType: SevenZip.archiveDragMarker) == "1"
         let moving = !fromArchive && !NSEvent.modifierFlags.contains(.option)
-        let results = FileOperations.copyItems(urls, into: destination, move: moving)
-        refresh()
-        results.first.map { select(url: $0) }
-        return !results.isEmpty
+        FileOperations.copyItems(urls, into: destination, move: moving) { [weak self] results in
+            DispatchQueue.main.async {
+                self?.refresh()
+                results.first.map { self?.select(url: $0) }
+            }
+        }
+        return true
     }
 
     // MARK: - NSCollectionView 数据源 / 代理
@@ -3344,10 +3355,13 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         // 拖到自身上（或自身就是目标）不做任何事，避免把文件夹塞进自己里面
         let sources = draggingURLs.filter { $0.standardizedFileURL != target.standardizedFileURL }
         guard !sources.isEmpty else { return }
-        let results = FileOperations.copyItems(sources, into: target,
-                                               move: !NSEvent.modifierFlags.contains(.option))
-        targetPane.refresh()
-        results.first.map { targetPane.select(url: $0) }
+        FileOperations.copyItems(sources, into: target,
+                                 move: !NSEvent.modifierFlags.contains(.option)) { results in
+            DispatchQueue.main.async {
+                targetPane.refresh()
+                results.first.map { targetPane.select(url: $0) }
+            }
+        }
     }
 
     /// 视图内坐标 → 该位置的文件夹（图标视图落在文件夹图格上、列表视图落在文件夹行上）
@@ -3377,11 +3391,14 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         }
         if dropFromArchiveIfNeeded(draggingInfo, into: destination) { return true }
         let fromArchive = draggingInfo.draggingPasteboard.string(forType: SevenZip.archiveDragMarker) == "1"
-        let results = FileOperations.copyItems(urls, into: destination,
-                                               move: !fromArchive && !NSEvent.modifierFlags.contains(.option))
-        refresh()
-        results.first.map { select(url: $0) }
-        return !results.isEmpty
+        FileOperations.copyItems(urls, into: destination,
+                                 move: !fromArchive && !NSEvent.modifierFlags.contains(.option)) { [weak self] results in
+            DispatchQueue.main.async {
+                self?.refresh()
+                results.first.map { self?.select(url: $0) }
+            }
+        }
+        return true
     }
 
     func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> NSSize {

@@ -160,7 +160,8 @@ private final class ProgressWindow: NSWindow {
 /// 下方当前文件卡片，底部暂停/取消按钮。完成后（或取消后）自动关闭。
 final class CopyProgressWindowController: NSWindowController, NSWindowDelegate {
     private let state: CopyProgressState
-    private let totalBytes: Int64
+    /// 总量可能要在后台统计完目录大小后才知道，因此可更新。
+    private var totalBytes: Int64
     private let sourceName: String
     private let destinationName: String
     private let isMove: Bool
@@ -231,6 +232,16 @@ final class CopyProgressWindowController: NSWindowController, NSWindowDelegate {
         onCancel = handler
     }
 
+    /// 后台统计出总字节数后回主线程更新分母，窗口不再依赖外层嵌套 runloop。
+    func setTotalBytes(_ value: Int64) {
+        let apply = { [weak self] in
+            guard let self, !self.isFinished else { return }
+            self.totalBytes = max(0, value)
+            self.refresh()
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+    }
+
     /// 居中显示并启动刷新定时器
     func show() {
         if let window {
@@ -290,8 +301,7 @@ final class CopyProgressWindowController: NSWindowController, NSWindowDelegate {
         closeTimer?.invalidate()
         closeTimer = nil
         guard let window = self.window else { return }
-        // 不用淡出动画：动画的 completion 走主队列，复制期间嵌套 runloop 里不会执行，
-        // 窗口会一直留在屏幕上。直接关闭最稳。
+        // 不用淡出动画：直接关闭最稳，避免复制线程还没退出时窗口残留。
         window.alphaValue = 1
         window.orderOut(nil)
         window.close()
@@ -477,11 +487,8 @@ final class CopyProgressWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func scheduleClose(after delay: TimeInterval) {
-        // 用主线程 Timer 而不是 main.asyncAfter：复制期间的嵌套 runloop 不派发主队列 block，
-        // 但会触发 Timer，这样「取消 → 关窗」在复制线程还没退出时也能生效。
         closeTimer?.invalidate()
-        // 强引用 self：copyItems 返回后控制器就没有别的持有者了，
-        // 必须由定时器把它撑到窗口真正关闭（定时器触发或被取消后循环即解除）。
+        // 强引用 self：让控制器活到窗口真正关闭。
         closeTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [self] _ in
             closeWindow()
         }
