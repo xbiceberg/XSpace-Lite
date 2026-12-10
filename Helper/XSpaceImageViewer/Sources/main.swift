@@ -546,14 +546,18 @@ final class ViewerToolbar: NSView {
     weak var canvas: ImageCanvas?
     var onCrop: (() -> Void)?
     var onToggleOneToOne: (() -> Void)?
+    /// 参数为 true 表示向右（顺时针）翻转 90°，结果由控制器写回原文件。
+    var onRotate: ((Bool) -> Void)?
 
     private let zoomOut = symbolButton("minus.magnifyingglass", tooltip: "缩小", target: nil, action: #selector(zoomOutAction))
     private let zoomIn = symbolButton("plus.magnifyingglass", tooltip: "放大", target: nil, action: #selector(zoomInAction))
     private let fit = symbolButton("aspectratio", tooltip: "1:1 显示 / 适配窗口", target: nil, action: #selector(fitAction))
     private let previous = symbolButton("chevron.left", tooltip: "上一张", target: nil, action: #selector(previousAction))
     private let next = symbolButton("chevron.right", tooltip: "下一张", target: nil, action: #selector(nextAction))
-    private let rotateLeft = symbolButton("rotate.left", tooltip: "临时向左旋转（不写文件）；⌘← 向左翻转并保存", target: nil, action: #selector(rotateLeftAction))
-    private let rotateRight = symbolButton("rotate.right", tooltip: "临时向右旋转（不写文件）；⌘→ 向右翻转并保存", target: nil, action: #selector(rotateRightAction))
+    // 图标保持不变，但两个按钮的功能按用户要求对调：
+    // 左边（rotate.left 图标）向右翻转，右边（rotate.right 图标）向左翻转。
+    private let rotateLeft = symbolButton("rotate.left", tooltip: "向右翻转 90° 并覆盖保存到原文件", target: nil, action: #selector(rotateLeftAction))
+    private let rotateRight = symbolButton("rotate.right", tooltip: "向左翻转 90° 并覆盖保存到原文件", target: nil, action: #selector(rotateRightAction))
     private let crop = symbolButton("crop", tooltip: "裁剪图片", target: nil, action: #selector(cropAction))
     private let separator1 = NSView()
     private let separator2 = NSView()
@@ -665,8 +669,8 @@ final class ViewerToolbar: NSView {
     }
     @objc private func previousAction() { browser?.previous(); refresh() }
     @objc private func nextAction() { browser?.next(); refresh() }
-    @objc private func rotateLeftAction() { browser?.rotate(by: -90); refresh() }
-    @objc private func rotateRightAction() { browser?.rotate(by: 90); refresh() }
+    @objc private func rotateLeftAction() { onRotate?(true); refresh() }
+    @objc private func rotateRightAction() { onRotate?(false); refresh() }
     @objc private func cropAction() { onCrop?() }
 }
 
@@ -1290,6 +1294,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         toolbar.canvas = canvas
         toolbar.onCrop = { [weak self] in self?.beginCrop() }
         toolbar.onToggleOneToOne = { [weak self] in self?.toggleOneToOne() }
+        toolbar.onRotate = { [weak self] clockwise in
+            self?.rotateAndSave(clockwise: clockwise)
+        }
         canvas.onImageSizeChanged = { [weak self] size in
             guard let self, let url = self.browser.selectedURL else { return }
             // 复用窗口打开新图时同样按新图尺寸重设窗口；同一张图的重复渲染不重复调整。
