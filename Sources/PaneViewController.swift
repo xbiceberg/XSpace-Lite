@@ -3095,18 +3095,29 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     func dropArchiveEntries(from pasteboard: NSPasteboard, into destination: URL) -> Bool {
         guard pasteboard.string(forType: SevenZip.archiveDragMarker) == "1" else { return false }
         guard !SevenZip.isArchiveDragHandled(pasteboard) else { return true }
-        var entries: [(archive: URL, relative: String)] = []
+        var entries: [(archive: URL, relative: String, isDirectory: Bool)] = []
         for item in pasteboard.pasteboardItems ?? [] {
             guard let archivePath = item.string(forType: SevenZip.archiveDragArchive),
                   let relative = item.string(forType: SevenZip.archiveDragEntry),
                   !relative.isEmpty else { continue }
-            entries.append((URL(fileURLWithPath: archivePath), relative))
+            let isDirectory = item.string(forType: SevenZip.archiveDragIsDirectory) == "1"
+            entries.append((URL(fileURLWithPath: archivePath), relative, isDirectory))
         }
         guard !entries.isEmpty else { return false }
         SevenZip.markArchiveDragHandled(pasteboard)
         try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
 
+        // 文件拖到窗格时只落地文件本身（不把包内各级目录一起带出来）；
+        // 文件夹仍按原结构解压，否则拖出的内容会散开。
         let groups = Dictionary(grouping: entries) { $0.archive }
+        var batches: [(archive: URL, paths: [String], flat: Bool)] = []
+        for (archive, group) in groups {
+            let files = group.filter { !$0.isDirectory }.map(\.relative)
+            let folders = group.filter(\.isDirectory).map(\.relative)
+            if !files.isEmpty { batches.append((archive, files, true)) }
+            if !folders.isEmpty { batches.append((archive, folders, false)) }
+        }
+        guard !batches.isEmpty else { return false }
         let total = entries.count
         let subject = groups.count == 1
             ? groups.keys.first!.lastPathComponent
@@ -3119,20 +3130,20 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var allOK = true
             var errorMessage = ""
-            var finishedGroups = 0
-            for (archive, group) in groups {
+            var finishedBatches = 0
+            for batch in batches {
                 if task.isCancelled { break }
-                let paths = group.map(\.relative)
-                let result = SevenZip.extract(archive, to: destination, paths: paths, task: task) { fraction in
-                    controller.update(fraction: (Double(finishedGroups) + fraction) / Double(groups.count),
-                                      detail: archive.lastPathComponent)
+                let result = SevenZip.extract(batch.archive, to: destination, paths: batch.paths,
+                                              flat: batch.flat, task: task) { fraction in
+                    controller.update(fraction: (Double(finishedBatches) + fraction) / Double(batches.count),
+                                      detail: batch.archive.lastPathComponent)
                 }
                 if !result.ok {
                     allOK = false
                     errorMessage = result.stderr
                     break
                 }
-                finishedGroups += 1
+                finishedBatches += 1
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }

@@ -341,7 +341,7 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
     private var currentURL: URL
     private var items: [ArchiveEntryItem] = []
     /// 本次从浏览窗口拖出的条目，拖动结束时用于兜底完成解压
-    private var draggingEntries: [(archive: URL, relative: String)] = []
+    private var draggingEntries: [(archive: URL, relative: String, isDirectory: Bool)] = []
     private var tableView: NSTableView!
     private var pathLabel: NSTextField!
     private var escapeMonitor: Any?
@@ -665,6 +665,7 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
                               extras: [
                                 SevenZip.archiveDragArchive: archive.path,
                                 SevenZip.archiveDragEntry: relative,
+                                SevenZip.archiveDragIsDirectory: item.isDirectory ? "1" : "0",
                               ])
     }
 
@@ -674,7 +675,7 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
             guard row < items.count else { return nil }
             let relative = relativePath(for: items[row].url)
             guard !relative.isEmpty else { return nil }
-            return (archive, relative)
+            return (archive, relative, items[row].isDirectory)
         }
     }
 
@@ -703,6 +704,7 @@ final class ArchiveBrowserController: NSWindowController, NSTableViewDataSource,
                            extras: [
                             SevenZip.archiveDragArchive: entry.archive.path,
                             SevenZip.archiveDragEntry: entry.relative,
+                            SevenZip.archiveDragIsDirectory: entry.isDirectory ? "1" : "0",
                            ])
         }
         guard pasteboard.writeObjects(writers) else { return }

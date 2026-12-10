@@ -13,15 +13,22 @@ enum SevenZip {
     /// 拖拽项额外的来源信息：原始压缩包路径 + 条目在包内的相对路径
     static let archiveDragArchive = NSPasteboard.PasteboardType("com.xspace.archivebrowser.archive")
     static let archiveDragEntry = NSPasteboard.PasteboardType("com.xspace.archivebrowser.entry")
+    /// 拖拽项是不是文件夹：文件拖到窗格时扁平解压（只落地文件本身），文件夹保留结构。
+    static let archiveDragIsDirectory = NSPasteboard.PasteboardType("com.xspace.archivebrowser.isDirectory")
     /// 已接管的拖拽 changeCount。拖动源在 endedAt 里据此避免重复解压；
     /// 不在拖拽过程中改写剪贴板，以免影响 AppKit 的拖放流程。
     private static let handledLock = NSLock()
-    private static var handledDragChangeCounts: Set<Int> = []
+    private static var handledDragChangeCounts: Set<String> = []
+
+    /// 不同剪贴板的 changeCount 会从相同数字开始，必须带上剪贴板名称才能区分。
+    private static func handledKey(for pasteboard: NSPasteboard) -> String {
+        "\(pasteboard.name.rawValue):\(pasteboard.changeCount)"
+    }
 
     static func markArchiveDragHandled(_ pasteboard: NSPasteboard) {
-        let count = pasteboard.changeCount
+        let key = handledKey(for: pasteboard)
         handledLock.lock()
-        handledDragChangeCounts.insert(count)
+        handledDragChangeCounts.insert(key)
         // 只保留最近若干次，避免长期运行后无限增长
         if handledDragChangeCounts.count > 32,
            let oldest = handledDragChangeCounts.min() {
@@ -31,10 +38,10 @@ enum SevenZip {
     }
 
     static func isArchiveDragHandled(_ pasteboard: NSPasteboard) -> Bool {
-        let count = pasteboard.changeCount
+        let key = handledKey(for: pasteboard)
         handledLock.lock()
         defer { handledLock.unlock() }
-        return handledDragChangeCounts.contains(count)
+        return handledDragChangeCounts.contains(key)
     }
 
     static let supportedExtensions: Set<String> = [
@@ -339,9 +346,12 @@ enum SevenZip {
     /// - Parameters:
     ///   - task: 传入后可用 cancel() 终止 7zz
     ///   - progress: 0...1 的进度，回调发生在调用线程（应由调用方放到后台线程）
+    /// - Parameter flat: true 时用 `e` 命令忽略包内目录，只把文件落到目标目录；
+    ///   文件夹拖拽仍用 `x` 保留原有结构。
     static func extract(_ archive: URL, to directory: URL, password: String = "", paths: [String]? = nil,
+                        flat: Bool = false,
                         task: ArchiveTask? = nil, progress: ((Double) -> Void)? = nil) -> RunResult {
-        var args: [String] = ["x", "-y", "-o\(directory.path)"]
+        var args: [String] = [flat ? "e" : "x", "-y", "-o\(directory.path)"]
         if !password.isEmpty { args.append("-p\(password)") }
         if let paths, !paths.isEmpty {
             for path in paths { args.append("-i!\(path)") }
