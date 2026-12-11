@@ -2,7 +2,8 @@ import Foundation
 import AppKit
 
 // MARK: - 7-Zip 开源版核心封装
-// 工具：7-Zip 25.01 (https://www.7-zip.org) 源码编译的 arm64 命令行版 7zz
+// 工具：7-Zip 26.06 (https://www.7-zip.org) 源码编译的 arm64 命令行版 7zz
+//      26.06 修复 CVE-2026-125742（LZX 解码器堆越界写入），旧版 25.01 受影响
 // 格式能力：可创建 7z / ZIP / TAR / GZ / BZ2 / XZ；可解压 RAR / RAR5 / ISO / CAB 等
 // 注意：RAR 为专有格式，开源版 7-Zip 只能解压，无法创建 RAR 压缩包。
 
